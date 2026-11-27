@@ -1,0 +1,957 @@
+#!/usr/bin/env python3
+import os
+import re
+import shutil
+import subprocess
+import threading
+import urllib.parse
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, colorchooser
+
+EXTRA_PATHS = [
+    os.path.expanduser("~/.local/bin"),
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+]
+ENV = os.environ.copy()
+ENV["PATH"] = ":".join(EXTRA_PATHS) + ":" + ENV.get("PATH", "")
+
+CONFIG_PATH = Path.home() / "Library/Application Support/sub-screen-player/config.toml"
+BACKUP_PATH = CONFIG_PATH.with_suffix(".toml.bak")
+CLOCK_HTML_PATH = Path.home() / "Pictures/clock_bg.html"
+SLEEP_SCRIPT = Path.home() / ".sleep"
+WAKEUP_SCRIPT = Path.home() / ".wakeup"
+SLEEP_LOG = Path("/tmp/ssp_sleep.log")
+
+THEME_PRESETS = {
+    "經典純黑 (Classic Black)": {"bg": "#000000", "accent": "#00D4FF"},
+    "賽博龐克 (Cyberpunk)": {"bg": "#14052B", "accent": "#FF2A85"},
+    "深海極光 (Oceanic Blue)": {"bg": "#061826", "accent": "#38BDF8"},
+    "駭客矩陣 (Matrix Green)": {"bg": "#03140A", "accent": "#00FF66"},
+    "暖陽琥珀 (Warm Amber)": {"bg": "#1C1105", "accent": "#FFB020"},
+}
+
+SLEEP_SCRIPT_CONTENT = """#!/bin/bash
+for pid in $(pgrep -f "$HOME/.wakeup"); do
+  kill "$pid" 2>/dev/null || true
+done
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') [SLEEP] 系統進入睡眠，關閉副螢幕" >> /tmp/ssp_sleep.log
+"$HOME/.local/bin/ssp" off 2>/dev/null || true
+"""
+
+WAKEUP_SCRIPT_CONTENT = """#!/bin/bash
+for pid in $(pgrep -f "$HOME/.wakeup"); do
+  if [ "$pid" != "$$" ]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+done
+
+"$HOME/.local/bin/ssp" off 2>/dev/null || true
+CURRENT_STATE="off"
+echo "$(date '+%Y-%m-%d %H:%M:%S') [WAKE_TRIGGER] 系統喚醒，已先關閉副螢幕並監控解鎖狀態" >> /tmp/ssp_sleep.log
+
+is_desktop_active() {
+  /usr/bin/python3 -c '
+import ctypes, plistlib, subprocess, sys
+cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+cg.CGMainDisplayID.restype = ctypes.c_uint32
+cg.CGDisplayIsAsleep.argtypes = [ctypes.c_uint32]
+cg.CGDisplayIsAsleep.restype = ctypes.c_bool
+if cg.CGDisplayIsAsleep(cg.CGMainDisplayID()):
+    sys.exit(1)
+raw = subprocess.check_output(["ioreg", "-n", "Root", "-d", "1", "-a"])
+users = plistlib.loads(raw).get("IOConsoleUsers", [])
+if any(u.get("CGSSessionScreenIsLocked", False) for u in users):
+    sys.exit(1)
+sys.exit(0)
+' 2>/dev/null
+}
+
+while true; do
+  if is_desktop_active; then
+    if [ "$CURRENT_STATE" != "on" ]; then
+      echo "$(date '+%Y-%m-%d %H:%M:%S') [ON] 偵測到桌面已解鎖且主螢幕亮起，開啟副螢幕" >> /tmp/ssp_sleep.log
+      "$HOME/.local/bin/ssp" service start 2>/dev/null || true
+      sleep 1
+      "$HOME/.local/bin/ssp" on 2>/dev/null || true
+      CURRENT_STATE="on"
+    fi
+  else
+    if [ "$CURRENT_STATE" != "off" ]; then
+      echo "$(date '+%Y-%m-%d %H:%M:%S') [OFF] 主螢幕已關閉或處於鎖定畫面，關閉副螢幕" >> /tmp/ssp_sleep.log
+      "$HOME/.local/bin/ssp" off 2>/dev/null || true
+      CURRENT_STATE="off"
+    fi
+  fi
+  sleep 2
+done
+"""
+
+
+def run_cmd(cmd: list[str], timeout: int = 12) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(cmd, env=ENV, capture_output=True, text=True, timeout=timeout)
+        output = (proc.stdout or proc.stderr or "").strip()
+        return proc.returncode == 0, output
+    except FileNotFoundError:
+        return False, f"找不到指令：{cmd[0]}"
+    except subprocess.TimeoutExpired:
+        return False, "指令執行逾時"
+    except Exception as e:
+        return False, str(e)
+
+
+def run_ssp_cmd(args: list[str], timeout: int = 10) -> tuple[bool, str]:
+    return run_cmd(["ssp"] + args, timeout=timeout)
+
+
+def remove_toml_sections(text: str, sections_to_remove: set[str]) -> str:
+    lines = text.splitlines()
+    result = []
+    skipping = False
+    header_pattern = re.compile(r"^\s*\[+([^\]]+)\]+\s*(?:#.*)?$")
+    for line in lines:
+        m = header_pattern.match(line)
+        if m:
+            sec_name = m.group(1).strip()
+            if sec_name in sections_to_remove:
+                skipping = True
+                continue
+            else:
+                skipping = False
+        if not skipping:
+            result.append(line)
+    return "\n".join(result).strip() + "\n"
+
+
+def update_display_section(text: str, brightness: int, rotate: int) -> str:
+    lines = text.splitlines()
+    result = []
+    in_display = False
+    has_display = False
+    b_done = False
+    r_done = False
+    header_pattern = re.compile(r"^\s*\[+([^\]]+)\]+\s*(?:#.*)?$")
+
+    for line in lines:
+        m = header_pattern.match(line)
+        if m:
+            if in_display:
+                if not b_done:
+                    result.append(f"brightness = {brightness}")
+                    b_done = True
+                if not r_done:
+                    result.append(f"rotate = {rotate}")
+                    r_done = True
+            sec_name = m.group(1).strip()
+            in_display = sec_name == "display"
+            if in_display:
+                has_display = True
+            result.append(line)
+            continue
+
+        if in_display:
+            if re.match(r"^\s*#?\s*brightness\s*=", line):
+                if not b_done:
+                    result.append(f"brightness = {brightness}")
+                    b_done = True
+                continue
+            if re.match(r"^\s*#?\s*rotate\s*=", line):
+                if not r_done:
+                    result.append(f"rotate = {rotate}")
+                    r_done = True
+                continue
+
+        result.append(line)
+
+    if in_display:
+        if not b_done:
+            result.append(f"brightness = {brightness}")
+        if not r_done:
+            result.append(f"rotate = {rotate}")
+
+    output = "\n".join(result)
+    if not has_display:
+        output += f"\n\n[display]\nbrightness = {brightness}\nrotate = {rotate}\n"
+    return output
+
+
+class SSPControllerApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
+        self.root.geometry("820x690")
+        self.root.minsize(780, 650)
+
+        self.playlist: list[dict] = []
+        self._build_ui()
+        self._load_initial_config()
+        self.refresh_status()
+
+    def _build_ui(self):
+        main_frame = ttk.Frame(self.root, padding=12)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        status_frame = ttk.LabelFrame(main_frame, text=" 裝置與背景服務狀態 ", padding=10)
+        status_frame.pack(fill=tk.X, pady=(0, 10))
+
+        self.device_var = tk.StringVar(value="偵測中...")
+        self.service_var = tk.StringVar(value="檢查中...")
+
+        info_grid = ttk.Frame(status_frame)
+        info_grid.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        ttk.Label(info_grid, text="連接螢幕：", font=("Helvetica", 12, "bold")).grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(info_grid, textvariable=self.device_var, foreground="#0066CC").grid(row=0, column=1, sticky=tk.W, padx=(4, 20))
+
+        ttk.Label(info_grid, text="SSP 服務：", font=("Helvetica", 12, "bold")).grid(row=1, column=0, sticky=tk.W, pady=(4, 0))
+        ttk.Label(info_grid, textvariable=self.service_var, foreground="#2E7D32").grid(row=1, column=1, sticky=tk.W, padx=(4, 20), pady=(4, 0))
+
+        btn_box = ttk.Frame(status_frame)
+        btn_box.pack(side=tk.RIGHT)
+        ttk.Button(btn_box, text="重新整理", command=self.refresh_status).pack(side=tk.LEFT, padx=3)
+        ttk.Button(btn_box, text="啟動服務", command=lambda: self._exec_async(["service", "start"], "啟動背景服務")).pack(side=tk.LEFT, padx=3)
+        ttk.Button(btn_box, text="停止服務", command=lambda: self._exec_async(["service", "stop"], "停止背景服務")).pack(side=tk.LEFT, padx=3)
+        ttk.Button(btn_box, text="重載設定", command=lambda: self._exec_async(["config", "reload"], "重新載入設定檔")).pack(side=tk.LEFT, padx=3)
+
+        notebook = ttk.Notebook(main_frame)
+        notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        tab_live = ttk.Frame(notebook, padding=10)
+        tab_theme = ttk.Frame(notebook, padding=10)
+        tab_rot = ttk.Frame(notebook, padding=10)
+        tab_power = ttk.Frame(notebook, padding=10)
+
+        notebook.add(tab_live, text="  即時控制與媒體  ")
+        notebook.add(tab_theme, text="  動態背景時鐘與配色  ")
+        notebook.add(tab_rot, text="  自動輪播清單  ")
+        notebook.add(tab_power, text="  排程與睡眠同步  ")
+
+        self._build_live_tab(tab_live)
+        self._build_theme_tab(tab_theme)
+        self._build_rotation_tab(tab_rot)
+        self._build_power_tab(tab_power)
+
+        self.log_var = tk.StringVar(value="就緒。")
+        ttk.Label(main_frame, textvariable=self.log_var, relief=tk.SUNKEN, anchor=tk.W, padding=(6, 4)).pack(fill=tk.X)
+
+    def _build_live_tab(self, parent: ttk.Frame):
+        mode_frame = ttk.LabelFrame(parent, text=" 即時畫面模式與電源切換 ", padding=10)
+        mode_frame.pack(fill=tk.X, pady=(0, 10))
+
+        quick_btns = ttk.Frame(mode_frame)
+        quick_btns.pack(fill=tk.X, pady=(0, 8))
+        ttk.Button(quick_btns, text="🕒 內建時鐘", command=lambda: self._exec_async(["clock"], "切換至內建時鐘")).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(quick_btns, text="📊 系統監控儀表板", command=lambda: self._exec_async(["dashboard"], "切換至儀表板")).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(quick_btns, text="🖼️ 動態背景時鐘網頁", command=self.launch_bg_clock_web).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(quick_btns, text="☀️ 開啟螢幕", command=lambda: self._exec_async(["on"], "開啟螢幕背光")).pack(side=tk.LEFT, padx=(12, 6))
+        ttk.Button(quick_btns, text="🌙 關閉螢幕", command=lambda: self._exec_async(["off"], "關閉螢幕背光")).pack(side=tk.LEFT, padx=(0, 6))
+
+        web_row = ttk.Frame(mode_frame)
+        web_row.pack(fill=tk.X)
+        ttk.Label(web_row, text="網頁 URL：").pack(side=tk.LEFT)
+        self.url_var = tk.StringVar(value="https://www.google.com")
+        ttk.Entry(web_row, textvariable=self.url_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        ttk.Button(web_row, text="🌐 顯示網頁", command=self.show_web).pack(side=tk.LEFT)
+
+        media_frame = ttk.LabelFrame(parent, text=" 單一圖片 / GIF / MP4 影片即時投放 (1920×462) ", padding=10)
+        media_frame.pack(fill=tk.X, pady=(0, 10))
+
+        file_row = ttk.Frame(media_frame)
+        file_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(file_row, text="檔案路徑：").pack(side=tk.LEFT)
+        self.media_path_var = tk.StringVar()
+        ttk.Entry(file_row, textvariable=self.media_path_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        ttk.Button(file_row, text="選擇檔案...", command=self.browse_media).pack(side=tk.LEFT)
+
+        opt_row = ttk.Frame(media_frame)
+        opt_row.pack(fill=tk.X)
+        ttk.Label(opt_row, text="縮放比例：").pack(side=tk.LEFT)
+        self.fit_var = tk.StringVar(value="cover")
+        ttk.Combobox(opt_row, textvariable=self.fit_var, values=["cover", "contain", "stretch"], width=10, state="readonly").pack(side=tk.LEFT, padx=(4, 15))
+        ttk.Label(opt_row, text="(cover = 滿版裁切無黑邊 / contain = 完整顯示)").pack(side=tk.LEFT)
+        ttk.Button(opt_row, text="▶ 立即投放到副螢幕", command=self.play_single_media).pack(side=tk.RIGHT)
+
+        disp_frame = ttk.LabelFrame(parent, text=" 螢幕硬體顯示設定 ", padding=10)
+        disp_frame.pack(fill=tk.X)
+
+        ttk.Label(disp_frame, text="背光亮度：").pack(side=tk.LEFT)
+        self.brightness_var = tk.IntVar(value=80)
+        self.brightness_label = ttk.Label(disp_frame, text="80%", width=5)
+        scale = ttk.Scale(
+            disp_frame,
+            from_=0,
+            to=100,
+            orient=tk.HORIZONTAL,
+            variable=self.brightness_var,
+            length=180,
+            command=lambda v: self.brightness_label.config(text=f"{int(float(v))}%"),
+        )
+        scale.pack(side=tk.LEFT, padx=6)
+        self.brightness_label.pack(side=tk.LEFT, padx=(0, 20))
+
+        self.rotate_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(disp_frame, text="畫面翻轉 180° (倒置安裝時勾選)", variable=self.rotate_var).pack(side=tk.LEFT)
+
+        ttk.Button(disp_frame, text="套用硬體設定", command=self.save_display_settings).pack(side=tk.RIGHT)
+
+    def _build_theme_tab(self, parent: ttk.Frame):
+        # 區塊 1：滿版圖片 / GIF / MP4 動態背景＋懸浮時鐘網頁
+        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 自訂圖片 / GIF / MP4 滿版動態背景＋懸浮時鐘 (HTML 網頁模式) ", padding=10)
+        web_clock_frame.pack(fill=tk.X, pady=(0, 10))
+
+        img_row = ttk.Frame(web_clock_frame)
+        img_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(img_row, text="背景圖片/影片：").pack(side=tk.LEFT)
+        self.web_bg_var = tk.StringVar(value=str(Path.home() / "Pictures/bg_test.jpg"))
+        ttk.Entry(img_row, textvariable=self.web_bg_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        ttk.Button(img_row, text="選擇底圖/MP4...", command=self._browse_web_bg).pack(side=tk.LEFT)
+
+        opt_row = ttk.Frame(web_clock_frame)
+        opt_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(opt_row, text="暗化遮罩：").pack(side=tk.LEFT)
+        self.web_dim_var = tk.IntVar(value=35)
+        self.web_dim_label = ttk.Label(opt_row, text="35%", width=5)
+        dim_scale = ttk.Scale(
+            opt_row,
+            from_=0,
+            to=85,
+            orient=tk.HORIZONTAL,
+            variable=self.web_dim_var,
+            length=140,
+            command=lambda v: self.web_dim_label.config(text=f"{int(float(v))}%"),
+        )
+        dim_scale.pack(side=tk.LEFT, padx=4)
+        self.web_dim_label.pack(side=tk.LEFT, padx=(0, 15))
+
+        ttk.Label(opt_row, text="時鐘位置：").pack(side=tk.LEFT)
+        self.web_align_var = tk.StringVar(value="right")
+        ttk.Combobox(opt_row, textvariable=self.web_align_var, values=["right", "center", "left"], width=8, state="readonly").pack(side=tk.LEFT, padx=(4, 15))
+
+        ttk.Label(opt_row, text="強調色：").pack(side=tk.LEFT)
+        self.web_accent_var = tk.StringVar(value="#38BDF8")
+        ttk.Entry(opt_row, textvariable=self.web_accent_var, width=9).pack(side=tk.LEFT, padx=4)
+        ttk.Button(opt_row, text="選色", command=lambda: self._pick_color(self.web_accent_var)).pack(side=tk.LEFT)
+
+        btn_row = ttk.Frame(web_clock_frame)
+        btn_row.pack(fill=tk.X)
+        self.web_startup_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
+        ttk.Button(btn_row, text="🖼️ 立即套用動態背景時鐘", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+
+        # 區塊 2：內建儀表板與時鐘純色主題
+        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (僅支援 #RRGGBB 色碼) ", padding=10)
+        color_frame.pack(fill=tk.BOTH, expand=True)
+
+        target_row = ttk.Frame(color_frame)
+        target_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(target_row, text="套用對象：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
+        self.theme_apply_dash = tk.BooleanVar(value=True)
+        self.theme_apply_clock = tk.BooleanVar(value=True)
+        ttk.Checkbutton(target_row, text="📊 系統監控儀表板 (Dashboard)", variable=self.theme_apply_dash).pack(side=tk.LEFT, padx=(8, 15))
+        ttk.Checkbutton(target_row, text="🕒 內建時鐘 (Clock)", variable=self.theme_apply_clock).pack(side=tk.LEFT)
+
+        preset_row = ttk.Frame(color_frame)
+        preset_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(preset_row, text="快速配色預設：").pack(side=tk.LEFT)
+        self.preset_var = tk.StringVar(value="經典純黑 (Classic Black)")
+        preset_cb = ttk.Combobox(
+            preset_row,
+            textvariable=self.preset_var,
+            values=list(THEME_PRESETS.keys()),
+            width=26,
+            state="readonly",
+        )
+        preset_cb.pack(side=tk.LEFT, padx=6)
+        preset_cb.bind("<<ComboboxSelected>>", self._on_preset_selected)
+
+        hex_row = ttk.Frame(color_frame)
+        hex_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(hex_row, text="背景色碼：").pack(side=tk.LEFT)
+        self.bg_color_var = tk.StringVar(value="#000000")
+        ttk.Entry(hex_row, textvariable=self.bg_color_var, width=10).pack(side=tk.LEFT, padx=4)
+        ttk.Button(hex_row, text="挑選顏色", command=lambda: self._pick_color(self.bg_color_var)).pack(side=tk.LEFT, padx=(0, 20))
+
+        ttk.Label(hex_row, text="強調色碼：").pack(side=tk.LEFT)
+        self.accent_color_var = tk.StringVar(value="#00D4FF")
+        ttk.Entry(hex_row, textvariable=self.accent_color_var, width=10).pack(side=tk.LEFT, padx=4)
+        ttk.Button(hex_row, text="挑選顏色", command=lambda: self._pick_color(self.accent_color_var)).pack(side=tk.LEFT)
+
+        color_btn_row = ttk.Frame(color_frame)
+        color_btn_row.pack(fill=tk.X)
+        ttk.Button(color_btn_row, text="🔄 還原預設配色", command=self.reset_theme_settings).pack(side=tk.LEFT)
+        ttk.Button(color_btn_row, text="🎨 套用配色並顯示儀表板", command=lambda: self.save_color_theme("dashboard")).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(color_btn_row, text="🕒 套用配色並顯示內建時鐘", command=lambda: self.save_color_theme("clock")).pack(side=tk.RIGHT)
+
+    def _build_rotation_tab(self, parent: ttk.Frame):
+        rot_frame = ttk.LabelFrame(parent, text=" 自動輪播清單設定 (開機預設循環播放) ", padding=10)
+        rot_frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            rot_frame,
+            text="提示：建議將圖片與 MP4 影片放在 ~/Pictures 或 ~/Movies，避免放在桌面或下載項目導致背景服務無權讀取。",
+            foreground="#555555",
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        list_box_frame = ttk.Frame(rot_frame)
+        list_box_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        self.playlist_listbox = tk.Listbox(list_box_frame, height=10, font=("Menlo", 11))
+        self.playlist_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scrollbar = ttk.Scrollbar(list_box_frame, orient=tk.VERTICAL, command=self.playlist_listbox.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.playlist_listbox.config(yscrollcommand=scrollbar.set)
+
+        rot_ctrl = ttk.Frame(rot_frame)
+        rot_ctrl.pack(fill=tk.X)
+
+        ttk.Label(rot_ctrl, text="停留秒數：").pack(side=tk.LEFT)
+        self.sec_var = tk.StringVar(value="20")
+        ttk.Entry(rot_ctrl, textvariable=self.sec_var, width=5).pack(side=tk.LEFT, padx=(2, 10))
+
+        ttk.Button(rot_ctrl, text="+ 加入圖片/影片", command=self.add_media_to_playlist).pack(side=tk.LEFT, padx=3)
+        ttk.Button(rot_ctrl, text="+ 加入儀表板", command=self.add_dashboard_to_playlist).pack(side=tk.LEFT, padx=3)
+        ttk.Button(rot_ctrl, text="- 移除選取", command=self.remove_selected_playlist).pack(side=tk.LEFT, padx=3)
+        ttk.Button(rot_ctrl, text="💾 儲存並啟動輪播", command=self.save_and_apply_rotation).pack(side=tk.RIGHT)
+
+    def _build_power_tab(self, parent: ttk.Frame):
+        sched_frame = ttk.LabelFrame(parent, text=" 每日定時自動開關排程 (config.toml [[schedule]]) ", padding=10)
+        sched_frame.pack(fill=tk.X, pady=(0, 12))
+
+        self.sched_enabled_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            sched_frame,
+            text="啟用每日自動開關屏排程",
+            variable=self.sched_enabled_var,
+        ).grid(row=0, column=0, columnspan=4, sticky=tk.W, pady=(0, 8))
+
+        ttk.Label(sched_frame, text="自動關屏時間 (HH:MM)：").grid(row=1, column=0, sticky=tk.W, pady=4)
+        self.off_time_var = tk.StringVar(value="00:30")
+        ttk.Entry(sched_frame, textvariable=self.off_time_var, width=8).grid(row=1, column=1, sticky=tk.W, padx=(4, 20), pady=4)
+
+        ttk.Label(sched_frame, text="自動開屏時間 (HH:MM)：").grid(row=1, column=2, sticky=tk.W, pady=4)
+        self.on_time_var = tk.StringVar(value="08:30")
+        ttk.Entry(sched_frame, textvariable=self.on_time_var, width=8).grid(row=1, column=3, sticky=tk.W, padx=4, pady=4)
+
+        ttk.Label(sched_frame, text="開屏顯示模式：").grid(row=2, column=0, sticky=tk.W, pady=4)
+        self.on_mode_var = tk.StringVar(value="dashboard")
+        ttk.Combobox(
+            sched_frame,
+            textvariable=self.on_mode_var,
+            values=["dashboard", "clock", "web", "rotation", "on"],
+            width=12,
+            state="readonly",
+        ).grid(row=2, column=1, sticky=tk.W, padx=(4, 20), pady=4)
+
+        ttk.Label(sched_frame, text="開屏背光亮度 (%)：").grid(row=2, column=2, sticky=tk.W, pady=4)
+        self.sched_brightness_var = tk.StringVar(value="80")
+        ttk.Entry(sched_frame, textvariable=self.sched_brightness_var, width=8).grid(row=2, column=3, sticky=tk.W, padx=4, pady=4)
+
+        sched_btns = ttk.Frame(sched_frame)
+        sched_btns.grid(row=3, column=0, columnspan=4, sticky=tk.EW, pady=(10, 0))
+        ttk.Button(sched_btns, text="💾 儲存並套用排程", command=self.save_schedule_settings).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(sched_btns, text="⏸ 暫停排程", command=lambda: self._exec_async(["schedule", "pause"], "暫停排程")).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(sched_btns, text="▶ 恢復排程", command=lambda: self._exec_async(["schedule", "resume"], "恢復排程")).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(sched_btns, text="📋 查看排程狀態", command=self.show_schedule_status).pack(side=tk.RIGHT)
+
+        sleep_frame = ttk.LabelFrame(parent, text=" Mac 睡眠與鎖定畫面同步 (sleepwatcher) ", padding=10)
+        sleep_frame.pack(fill=tk.BOTH, expand=True)
+
+        status_row = ttk.Frame(sleep_frame)
+        status_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(status_row, text="睡眠監聽服務狀態：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
+        self.sleepwatcher_var = tk.StringVar(value="檢查中...")
+        ttk.Label(status_row, textvariable=self.sleepwatcher_var, foreground="#0066CC").pack(side=tk.LEFT, padx=6)
+
+        ttk.Label(
+            sleep_frame,
+            text="功能說明：Mac 進入睡眠、主螢幕黑屏或停留在鎖定畫面時自動關閉副螢幕背光（過濾半夜鍵鼠誤喚醒）；\n直到你輸入密碼或 Touch ID 解鎖進入桌面時，副螢幕才會自動亮起。",
+            foreground="#444444",
+        ).pack(anchor=tk.W, pady=(0, 10))
+
+        sleep_btns = ttk.Frame(sleep_frame)
+        sleep_btns.pack(fill=tk.X)
+        ttk.Button(sleep_btns, text="✅ 啟用並更新睡眠同步", command=self.enable_sleep_sync).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(sleep_btns, text="⏹ 停用睡眠同步", command=self.disable_sleep_sync).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(sleep_btns, text="📄 查看睡眠日誌", command=self.view_sleep_log).pack(side=tk.RIGHT)
+
+    def _on_preset_selected(self, _event=None):
+        preset = THEME_PRESETS.get(self.preset_var.get())
+        if preset:
+            self.bg_color_var.set(preset["bg"])
+            self.accent_color_var.set(preset["accent"])
+
+    def _pick_color(self, target_var: tk.StringVar):
+        initial = target_var.get().strip() or "#000000"
+        chosen = colorchooser.askcolor(color=initial, title="選擇主題顏色")
+        if chosen and chosen[1]:
+            target_var.set(chosen[1].upper())
+
+    def _browse_web_bg(self):
+        path = filedialog.askopenfilename(
+            title="選擇滿版背景圖片、GIF 或 MP4",
+            filetypes=[
+                ("媒體檔案", "*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mov *.mkv"),
+                ("所有檔案", "*.*"),
+            ],
+        )
+        if path:
+            self.web_bg_var.set(path)
+
+    def launch_bg_clock_web(self):
+        if not CLOCK_HTML_PATH.exists():
+            messagebox.showwarning("找不到網頁", f"請先建立網頁檔案：{CLOCK_HTML_PATH}")
+            return
+
+        bg_path = self.web_bg_var.get().strip()
+        if not bg_path or not os.path.exists(bg_path):
+            messagebox.showwarning("提示", "請先選擇有效的背景圖片、GIF 或 MP4 檔案。")
+            return
+
+        dim_val = round(int(self.web_dim_var.get()) / 100.0, 2)
+        align_val = self.web_align_var.get()
+        accent_val = self.web_accent_var.get().strip() or "#38BDF8"
+
+        query = urllib.parse.urlencode({
+            "bg": bg_path,
+            "dim": dim_val,
+            "align": align_val,
+            "accent": accent_val,
+        })
+        full_url = f"file://{CLOCK_HTML_PATH}?{query}"
+
+        self.set_log("執行中：啟動動態背景時鐘網頁...")
+
+        def worker():
+            try:
+                if self.web_startup_var.get():
+                    self._ensure_config_exists()
+                    text = CONFIG_PATH.read_text(encoding="utf-8")
+                    cleaned = remove_toml_sections(text, {"startup"})
+                    web_toml = (
+                        "\n[startup]\n"
+                        'show = "web"\n'
+                        f'url = "{full_url}"\n'
+                    )
+                    CONFIG_PATH.write_text(cleaned + web_toml, encoding="utf-8")
+                    run_ssp_cmd(["config", "reload"])
+
+                ok, out = run_ssp_cmd(["web", full_url], timeout=15)
+                if ok:
+                    self.set_log("成功：已顯示滿版動態背景時鐘")
+                else:
+                    self.set_log(f"失敗：{out}")
+            except Exception as e:
+                self.set_log(f"失敗：{e}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def save_color_theme(self, preview_mode: str):
+        if not self.theme_apply_dash.get() and not self.theme_apply_clock.get():
+            messagebox.showwarning("提示", "請至少勾選一個套用對象（儀表板或時鐘）。")
+            return
+
+        bg_val = self.bg_color_var.get().strip()
+        accent_val = self.accent_color_var.get().strip()
+        if not re.match(r"^#[0-9a-fA-F]{6}$", bg_val):
+            messagebox.showwarning("格式錯誤", "背景色碼格式必須為 #RRGGBB（例如 #000000）。")
+            return
+        if accent_val and not re.match(r"^#[0-9a-fA-F]{6}$", accent_val):
+            messagebox.showwarning("格式錯誤", "強調色碼格式必須為 #RRGGBB（例如 #00D4FF）。")
+            return
+
+        self._ensure_config_exists()
+        self.set_log("執行中：套用純色主題設定...")
+
+        def worker():
+            try:
+                text = CONFIG_PATH.read_text(encoding="utf-8")
+                targets = set()
+                if self.theme_apply_dash.get():
+                    targets.add("dashboard")
+                if self.theme_apply_clock.get():
+                    targets.add("clock")
+
+                cleaned = remove_toml_sections(text, targets)
+                new_sections = ""
+                if self.theme_apply_dash.get():
+                    new_sections += f'\n[dashboard]\nbackground = "{bg_val}"\n'
+                    if accent_val:
+                        new_sections += f'accent = "{accent_val}"\n'
+                if self.theme_apply_clock.get():
+                    new_sections += f'\n[clock]\nbackground = "{bg_val}"\n'
+                    if accent_val:
+                        new_sections += f'color = "{accent_val}"\n'
+
+                CONFIG_PATH.write_text(cleaned + new_sections, encoding="utf-8")
+                ok, out = run_ssp_cmd(["config", "reload"])
+
+                if not ok and "unknown field" in out:
+                    fallback = cleaned
+                    for sec in targets:
+                        fallback += f'\n[{sec}]\nbackground = "{bg_val}"\n'
+                    CONFIG_PATH.write_text(fallback, encoding="utf-8")
+                    ok, out = run_ssp_cmd(["config", "reload"])
+
+                if ok:
+                    run_ssp_cmd([preview_mode])
+                    self.set_log(f"成功：已套用純色主題並切換至 {preview_mode}")
+                else:
+                    self.set_log(f"失敗：{out}")
+            except Exception as e:
+                self.set_log(f"失敗：{e}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def reset_theme_settings(self):
+        self._ensure_config_exists()
+        try:
+            text = CONFIG_PATH.read_text(encoding="utf-8")
+            cleaned = remove_toml_sections(text, {"dashboard", "clock"})
+            CONFIG_PATH.write_text(cleaned, encoding="utf-8")
+            self.bg_color_var.set("#000000")
+            self.accent_color_var.set("#00D4FF")
+            self._exec_async(["config", "reload"], "還原儀表板與時鐘預設外觀")
+        except Exception as e:
+            messagebox.showerror("錯誤", f"還原失敗：{e}")
+
+    def set_log(self, msg: str):
+        self.root.after(0, lambda: self.log_var.set(msg))
+
+    def _exec_async(self, args: list[str], desc: str):
+        self.set_log(f"執行中：{desc}...")
+
+        def worker():
+            ok, out = run_ssp_cmd(args)
+            if ok:
+                self.set_log(f"成功：{desc}" + (f" ({out})" if out else ""))
+            else:
+                self.set_log(f"失敗：{desc} -> {out}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def refresh_status(self):
+        def worker():
+            ok_dev, out_dev = run_ssp_cmd(["devices"])
+            dev_text = out_dev.splitlines()[0] if (ok_dev and out_dev) else "未偵測到螢幕"
+
+            ok_srv, out_srv = run_ssp_cmd(["status"])
+            srv_text = "運行中 (Running)" if ok_srv else f"未運行 ({out_srv or 'Stopped'})"
+
+            ok_brew, out_brew = run_cmd(["brew", "services", "list"])
+            sw_text = "未安裝"
+            if ok_brew:
+                for line in out_brew.splitlines():
+                    if line.startswith("sleepwatcher"):
+                        parts = line.split()
+                        state = parts[1] if len(parts) > 1 else "unknown"
+                        sw_text = "已啟用 (started)" if state == "started" else f"已停用 ({state})"
+                        break
+
+            self.root.after(0, lambda: self.device_var.set(dev_text))
+            self.root.after(0, lambda: self.service_var.set(srv_text))
+            self.root.after(0, lambda: self.sleepwatcher_var.set(sw_text))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_web(self):
+        url = self.url_var.get().strip()
+        if not url:
+            messagebox.showwarning("提示", "請輸入有效的網址")
+            return
+        self._exec_async(["web", url], f"顯示網頁 {url}")
+
+    def browse_media(self):
+        path = filedialog.askopenfilename(
+            title="選擇圖片、GIF 或 MP4 影片",
+            filetypes=[
+                ("媒體檔案", "*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mov *.mkv"),
+                ("所有檔案", "*.*"),
+            ],
+        )
+        if path:
+            self.media_path_var.set(path)
+
+    def play_single_media(self):
+        path = self.media_path_var.get().strip()
+        if not path or not os.path.exists(path):
+            messagebox.showwarning("提示", "請先選擇有效的圖片或影片檔案")
+            return
+        fit = self.fit_var.get()
+        self.set_log(f"執行中：投放媒體 {os.path.basename(path)}...")
+
+        def worker():
+            ok, out = run_ssp_cmd(["show", path, "--fit", fit])
+            if not ok and "unexpected argument" in out:
+                ok, out = run_ssp_cmd(["show", path])
+            if ok:
+                self.set_log(f"成功：已投放 {os.path.basename(path)}")
+            else:
+                self.set_log(f"失敗：{out}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _update_playlist_ui(self):
+        self.playlist_listbox.delete(0, tk.END)
+        for idx, item in enumerate(self.playlist, start=1):
+            if item["show"] == "dashboard":
+                self.playlist_listbox.insert(tk.END, f"{idx}. [儀表板] 系統監控 ({item['seconds']} 秒)")
+            else:
+                fname = os.path.basename(item["image"])
+                self.playlist_listbox.insert(tk.END, f"{idx}. [媒體] {fname} | 縮放:{item['fit']} ({item['seconds']} 秒)")
+
+    def _get_valid_seconds(self) -> int:
+        try:
+            val = int(self.sec_var.get().strip())
+            return max(1, val)
+        except ValueError:
+            return 20
+
+    def add_media_to_playlist(self):
+        paths = filedialog.askopenfilenames(
+            title="選擇要加入輪播的圖片、GIF 或 MP4（可多選）",
+            filetypes=[
+                ("媒體檔案", "*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mov *.mkv"),
+                ("所有檔案", "*.*"),
+            ],
+        )
+        if not paths:
+            return
+        sec = self._get_valid_seconds()
+        fit = self.fit_var.get()
+        for p in paths:
+            self.playlist.append({"show": "image", "image": p, "fit": fit, "seconds": sec})
+        self._update_playlist_ui()
+
+    def add_dashboard_to_playlist(self):
+        sec = self._get_valid_seconds()
+        self.playlist.append({"show": "dashboard", "seconds": sec})
+        self._update_playlist_ui()
+
+    def remove_selected_playlist(self):
+        sel = self.playlist_listbox.curselection()
+        if not sel:
+            return
+        for idx in reversed(sel):
+            del self.playlist[idx]
+        self._update_playlist_ui()
+
+    def _ensure_config_exists(self):
+        if not CONFIG_PATH.exists():
+            run_ssp_cmd(["config", "init"])
+        if CONFIG_PATH.exists() and not BACKUP_PATH.exists():
+            shutil.copy2(CONFIG_PATH, BACKUP_PATH)
+
+    def _load_initial_config(self):
+        if not CONFIG_PATH.exists():
+            return
+        try:
+            text = CONFIG_PATH.read_text(encoding="utf-8")
+            b_match = re.search(r"^\s*brightness\s*=\s*(\d+)", text, re.M)
+            if b_match:
+                val = int(b_match.group(1))
+                self.brightness_var.set(val)
+                self.brightness_label.config(text=f"{val}%")
+            r_match = re.search(r"^\s*rotate\s*=\s*(\d+)", text, re.M)
+            if r_match:
+                self.rotate_var.set(int(r_match.group(1)) == 180)
+
+            theme_m = re.search(r"^\s*\[(dashboard|clock)\](.*?)(?=\n\[|\Z)", text, re.S | re.M)
+            if theme_m:
+                blk = theme_m.group(2)
+                bg_m = re.search(r'^\s*background\s*=\s*"(#[0-9a-fA-F]{6})"', blk, re.M)
+                if bg_m:
+                    self.bg_color_var.set(bg_m.group(1))
+                acc_m = re.search(r'^\s*(?:accent|color)\s*=\s*"(#[0-9a-fA-F]{6})"', blk, re.M)
+                if acc_m:
+                    self.accent_color_var.set(acc_m.group(1))
+
+            web_m = re.search(r'url\s*=\s*"([^"]*clock_bg\.html[^"]*)"', text)
+            if web_m:
+                parsed = urllib.parse.urlparse(web_m.group(1))
+                qs = urllib.parse.parse_qs(parsed.query)
+                if "bg" in qs:
+                    self.web_bg_var.set(qs["bg"][0])
+                if "align" in qs:
+                    self.web_align_var.set(qs["align"][0])
+                if "accent" in qs:
+                    self.web_accent_var.set(qs["accent"][0])
+
+            sched_blocks = re.findall(r"\[\[schedule\]\](.*?)(?=\n\[|\Z)", text, re.S)
+            if sched_blocks:
+                self.sched_enabled_var.set(True)
+                for blk in sched_blocks:
+                    at_m = re.search(r'at\s*=\s*"(\d{2}:\d{2})"', blk)
+                    if not at_m:
+                        continue
+                    t_val = at_m.group(1)
+                    if re.search(r'power\s*=\s*"off"', blk):
+                        self.off_time_var.set(t_val)
+                    else:
+                        self.on_time_var.set(t_val)
+                        show_m = re.search(r'show\s*=\s*"([^"]+)"', blk)
+                        if show_m:
+                            self.on_mode_var.set(show_m.group(1))
+                        sb_m = re.search(r"brightness\s*=\s*(\d+)", blk)
+                        if sb_m:
+                            self.sched_brightness_var.set(sb_m.group(1))
+            else:
+                self.sched_enabled_var.set(False)
+        except Exception:
+            pass
+
+    def save_and_apply_rotation(self):
+        if not self.playlist:
+            messagebox.showwarning("提示", "輪播清單目前是空的，請先加入圖片、影片或儀表板。")
+            return
+
+        self._ensure_config_exists()
+        try:
+            text = CONFIG_PATH.read_text(encoding="utf-8")
+            cleaned = remove_toml_sections(text, {"startup", "rotation"})
+
+            rot_entries = []
+            for item in self.playlist:
+                if item["show"] == "dashboard":
+                    rot_entries.append(f'  {{ show = "dashboard", seconds = {item["seconds"]} }},')
+                else:
+                    esc_path = item["image"].replace("\\", "\\\\").replace('"', '\\"')
+                    rot_entries.append(
+                        f'  {{ show = "image", image = "{esc_path}", fit = "{item["fit"]}", seconds = {item["seconds"]} }},'
+                    )
+
+            new_blocks = (
+                "\n[startup]\n"
+                'show = "rotation"\n\n'
+                "[rotation]\n"
+                "every = 20\n"
+                "show = [\n"
+                + "\n".join(rot_entries)
+                + "\n]\n"
+            )
+            CONFIG_PATH.write_text(cleaned + new_blocks, encoding="utf-8")
+            self._exec_async(["config", "reload"], "寫入輪播清單並套用")
+        except Exception as e:
+            messagebox.showerror("錯誤", f"寫入設定檔失敗：{e}")
+
+    def save_display_settings(self):
+        self._ensure_config_exists()
+        brightness = int(self.brightness_var.get())
+        rotate = 180 if self.rotate_var.get() else 0
+        try:
+            text = CONFIG_PATH.read_text(encoding="utf-8")
+            updated = update_display_section(text, brightness, rotate)
+            CONFIG_PATH.write_text(updated, encoding="utf-8")
+            run_ssp_cmd(["brightness", str(brightness)])
+            self._exec_async(["config", "reload"], f"更新亮度 {brightness}% / 旋轉 {rotate}°")
+        except Exception as e:
+            messagebox.showerror("錯誤", f"更新顯示設定失敗：{e}")
+
+    def save_schedule_settings(self):
+        self._ensure_config_exists()
+        try:
+            text = CONFIG_PATH.read_text(encoding="utf-8")
+            cleaned = remove_toml_sections(text, {"schedule"})
+
+            if not self.sched_enabled_var.get():
+                CONFIG_PATH.write_text(cleaned, encoding="utf-8")
+                self._exec_async(["config", "reload"], "已停用並移除定時排程")
+                return
+
+            off_t = self.off_time_var.get().strip()
+            on_t = self.on_time_var.get().strip()
+            if not re.match(r"^\d{2}:\d{2}$", off_t) or not re.match(r"^\d{2}:\d{2}$", on_t):
+                messagebox.showwarning("格式錯誤", "時間格式必須為 24 小時制 HH:MM（例如 00:30 或 08:30）")
+                return
+
+            try:
+                sb = max(0, min(100, int(self.sched_brightness_var.get().strip())))
+            except ValueError:
+                sb = 80
+
+            on_mode = self.on_mode_var.get()
+            on_action = 'power = "on"' if on_mode == "on" else f'show = "{on_mode}"'
+
+            sched_toml = (
+                "\n[[schedule]]\n"
+                f'at = "{off_t}"\n'
+                'power = "off"\n\n'
+                "[[schedule]]\n"
+                f'at = "{on_t}"\n'
+                f"{on_action}\n"
+                f"brightness = {sb}\n"
+            )
+            CONFIG_PATH.write_text(cleaned + sched_toml, encoding="utf-8")
+            self._exec_async(["config", "reload"], f"套用排程（{off_t} 關屏 / {on_t} 開屏）")
+        except Exception as e:
+            messagebox.showerror("錯誤", f"寫入排程失敗：{e}")
+
+    def show_schedule_status(self):
+        ok, out = run_ssp_cmd(["schedule"])
+        messagebox.showinfo("目前排程狀態", out if out else "尚未設定任何排程。")
+
+    def enable_sleep_sync(self):
+        self.set_log("執行中：寫入睡眠同步腳本並啟動 sleepwatcher...")
+
+        def worker():
+            try:
+                SLEEP_SCRIPT.write_text(SLEEP_SCRIPT_CONTENT, encoding="utf-8")
+                WAKEUP_SCRIPT.write_text(WAKEUP_SCRIPT_CONTENT, encoding="utf-8")
+                os.chmod(SLEEP_SCRIPT, 0o755)
+                os.chmod(WAKEUP_SCRIPT, 0o755)
+
+                if CONFIG_PATH.exists():
+                    text = CONFIG_PATH.read_text(encoding="utf-8")
+                    if re.search(r'^on_exit\s*=\s*"leave"', text, re.M):
+                        text = re.sub(r'^on_exit\s*=\s*"leave"', 'on_exit = "sleep"', text, flags=re.M)
+                        CONFIG_PATH.write_text(text, encoding="utf-8")
+                        run_ssp_cmd(["config", "reload"])
+
+                ok, out = run_cmd(["brew", "services", "restart", "sleepwatcher"])
+                if ok:
+                    self.set_log("成功：已啟用 Mac 睡眠與鎖定畫面同步")
+                else:
+                    self.set_log(f"失敗：無法啟動 sleepwatcher -> {out}")
+            except Exception as e:
+                self.set_log(f"失敗：{e}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def disable_sleep_sync(self):
+        self.set_log("執行中：停止 sleepwatcher 服務...")
+
+        def worker():
+            ok, out = run_cmd(["brew", "services", "stop", "sleepwatcher"])
+            if ok:
+                self.set_log("成功：已停用睡眠同步服務")
+            else:
+                self.set_log(f"失敗：{out}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def view_sleep_log(self):
+        if not SLEEP_LOG.exists():
+            messagebox.showinfo("睡眠日誌", "目前尚無睡眠觸發紀錄（/tmp/ssp_sleep.log 不存在）。")
+            return
+        try:
+            lines = SLEEP_LOG.read_text(encoding="utf-8").splitlines()
+            tail_text = "\n".join(lines[-20:]) if lines else "日誌為空。"
+            messagebox.showinfo("睡眠同步日誌 (最近 20 筆)", tail_text)
+        except Exception as e:
+            messagebox.showerror("錯誤", f"讀取日誌失敗：{e}")
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = SSPControllerApp(root)
+    root.mainloop()
