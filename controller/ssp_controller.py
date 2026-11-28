@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import os
 import re
 import shutil
@@ -32,6 +33,15 @@ THEME_PRESETS = {
     "深海極光 (Oceanic Blue)": {"bg": "#061826", "accent": "#38BDF8"},
     "駭客矩陣 (Matrix Green)": {"bg": "#03140A", "accent": "#00FF66"},
     "暖陽琥珀 (Warm Amber)": {"bg": "#1C1105", "accent": "#FFB020"},
+}
+
+WB_PRESETS = {
+    "標準白平衡 (6500K 預設)": {"temp": 0, "tint": 0, "sat": 100, "con": 100},
+    "修正螢幕偏藍 → 暖白 (5500K)": {"temp": 18, "tint": 2, "sat": 102, "con": 102},
+    "修正螢幕嚴重偏藍 → 柔和暖調 (4800K)": {"temp": 30, "tint": 4, "sat": 105, "con": 102},
+    "修正螢幕偏黃 → 清爽冷白 (7500K)": {"temp": -18, "tint": 0, "sat": 100, "con": 103},
+    "修正螢幕偏綠 → 增補洋紅": {"temp": 4, "tint": 18, "sat": 102, "con": 100},
+    "深夜護眼低藍光模式 (4200K)": {"temp": 38, "tint": 3, "sat": 92, "con": 98},
 }
 
 SLEEP_SCRIPT_CONTENT = """#!/bin/bash
@@ -181,9 +191,7 @@ def update_display_section(text: str, brightness: int, rotate: int) -> str:
 
 
 class VisualCropDialog(tk.Toplevel):
-    """1920x462 比例可視化取景裁切視窗（拖曳紅框調整焦點與縮放）"""
-
-    TARGET_RATIO = 1920.0 / 462.0
+    """1920x462 比例可視化取景裁切視窗"""
 
     def __init__(self, parent_app: "SSPControllerApp", media_path: str):
         super().__init__(parent_app.root)
@@ -303,14 +311,12 @@ class VisualCropDialog(tk.Toplevel):
         x1 = x0 + box_w
         y1 = y0 + box_h
 
-        # 半透明遮罩四邊
         stipple = "gray50"
         self.canvas.create_rectangle(0, 0, self.img_w, y0, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
         self.canvas.create_rectangle(0, y1, self.img_w, self.img_h, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
         self.canvas.create_rectangle(0, y0, x0, y1, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
         self.canvas.create_rectangle(x1, y0, self.img_w, y1, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
 
-        # 紅色 1920x462 取景外框與三分線
         self.canvas.create_rectangle(x0, y0, x1, y1, outline="#FF3B30", width=2, tags="crop_overlay")
         third_x1 = x0 + box_w / 3.0
         third_x2 = x0 + 2.0 * box_w / 3.0
@@ -365,8 +371,8 @@ class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("840x710")
-        self.root.minsize(800, 670)
+        self.root.geometry("860x720")
+        self.root.minsize(820, 680)
 
         self.playlist: list[dict] = []
         self._build_ui()
@@ -406,16 +412,19 @@ class SSPControllerApp:
         tab_theme = ttk.Frame(notebook, padding=10)
         tab_rot = ttk.Frame(notebook, padding=10)
         tab_power = ttk.Frame(notebook, padding=10)
+        tab_color = ttk.Frame(notebook, padding=10)
 
         notebook.add(tab_live, text="  即時控制與媒體  ")
-        notebook.add(tab_theme, text="  動態背景時鐘與裁切  ")
+        notebook.add(tab_theme, text="  動態背景與裁切  ")
         notebook.add(tab_rot, text="  自動輪播清單  ")
         notebook.add(tab_power, text="  排程與睡眠同步  ")
+        notebook.add(tab_color, text="  色彩與色溫校準  ")
 
         self._build_live_tab(tab_live)
         self._build_theme_tab(tab_theme)
         self._build_rotation_tab(tab_rot)
         self._build_power_tab(tab_power)
+        self._build_color_tab(tab_color)
 
         self.log_var = tk.StringVar(value="就緒。")
         ttk.Label(main_frame, textvariable=self.log_var, relief=tk.SUNKEN, anchor=tk.W, padding=(6, 4)).pack(fill=tk.X)
@@ -492,7 +501,6 @@ class SSPControllerApp:
         ttk.Button(img_row, text="選擇檔案...", command=self._browse_web_bg).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(img_row, text="✂️ 視覺化框選裁切", command=self.open_visual_cropper).pack(side=tk.LEFT)
 
-        # 裁切位置與縮放控制列
         crop_row = ttk.Frame(web_clock_frame)
         crop_row.pack(fill=tk.X, pady=(0, 8))
 
@@ -570,7 +578,6 @@ class SSPControllerApp:
         ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
         ttk.Button(btn_row, text="🖼️ 立即套用動態背景與裁切", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
-        # 區塊 2：內建儀表板與時鐘純色主題
         color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (僅支援 #RRGGBB 色碼) ", padding=10)
         color_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -707,6 +714,198 @@ class SSPControllerApp:
         ttk.Button(sleep_btns, text="⏹ 停用睡眠同步", command=self.disable_sleep_sync).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(sleep_btns, text="📄 查看睡眠日誌", command=self.view_sleep_log).pack(side=tk.RIGHT)
 
+    def _build_color_tab(self, parent: ttk.Frame):
+        # 1. 白平衡與色溫即時校準（套用至動態背景網頁）
+        wb_frame = ttk.LabelFrame(parent, text=" 1. 螢幕白平衡與色溫即時校準 (光學濾鏡層，即時修正偏藍 / 偏黃 / 偏綠) ", padding=10)
+        wb_frame.pack(fill=tk.X, pady=(0, 10))
+
+        preset_row = ttk.Frame(wb_frame)
+        preset_row.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(preset_row, text="快速校準預設：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
+        self.wb_preset_var = tk.StringVar(value="標準白平衡 (6500K 預設)")
+        wb_cb = ttk.Combobox(
+            preset_row,
+            textvariable=self.wb_preset_var,
+            values=list(WB_PRESETS.keys()),
+            width=34,
+            state="readonly",
+        )
+        wb_cb.pack(side=tk.LEFT, padx=8)
+        wb_cb.bind("<<ComboboxSelected>>", self._on_wb_preset_selected)
+
+        # 色溫滑桿 (-50 冷藍 ~ +50 暖黃)
+        row1 = ttk.Frame(wb_frame)
+        row1.pack(fill=tk.X, pady=4)
+        ttk.Label(row1, text="色溫冷暖 (冷藍 ← 0 → 暖黃)：", width=26).pack(side=tk.LEFT)
+        self.wb_temp_var = tk.IntVar(value=0)
+        self.wb_temp_lbl = ttk.Label(row1, text="0", width=5)
+        ttk.Scale(
+            row1,
+            from_=-50,
+            to=50,
+            orient=tk.HORIZONTAL,
+            variable=self.wb_temp_var,
+            length=280,
+            command=lambda v: self.wb_temp_lbl.config(text=f"{int(float(v)):+d}" if int(float(v)) != 0 else "0"),
+        ).pack(side=tk.LEFT, padx=6)
+        self.wb_temp_lbl.pack(side=tk.LEFT)
+
+        # 色調滑桿 (-50 偏綠 ~ +50 偏洋紅)
+        row2 = ttk.Frame(wb_frame)
+        row2.pack(fill=tk.X, pady=4)
+        ttk.Label(row2, text="色調偏移 (補綠 ← 0 → 補洋紅)：", width=26).pack(side=tk.LEFT)
+        self.wb_tint_var = tk.IntVar(value=0)
+        self.wb_tint_lbl = ttk.Label(row2, text="0", width=5)
+        ttk.Scale(
+            row2,
+            from_=-50,
+            to=50,
+            orient=tk.HORIZONTAL,
+            variable=self.wb_tint_var,
+            length=280,
+            command=lambda v: self.wb_tint_lbl.config(text=f"{int(float(v)):+d}" if int(float(v)) != 0 else "0"),
+        ).pack(side=tk.LEFT, padx=6)
+        self.wb_tint_lbl.pack(side=tk.LEFT)
+
+        # 飽和度與對比度滑桿
+        row3 = ttk.Frame(wb_frame)
+        row3.pack(fill=tk.X, pady=4)
+        ttk.Label(row3, text="背景飽和度 (%)：", width=15).pack(side=tk.LEFT)
+        self.wb_sat_var = tk.IntVar(value=100)
+        self.wb_sat_lbl = ttk.Label(row3, text="100%", width=5)
+        ttk.Scale(
+            row3,
+            from_=50,
+            to=150,
+            orient=tk.HORIZONTAL,
+            variable=self.wb_sat_var,
+            length=140,
+            command=lambda v: self.wb_sat_lbl.config(text=f"{int(float(v))}%"),
+        ).pack(side=tk.LEFT, padx=4)
+        self.wb_sat_lbl.pack(side=tk.LEFT, padx=(0, 15))
+
+        ttk.Label(row3, text="背景對比度 (%)：", width=15).pack(side=tk.LEFT)
+        self.wb_con_var = tk.IntVar(value=100)
+        self.wb_con_lbl = ttk.Label(row3, text="100%", width=5)
+        ttk.Scale(
+            row3,
+            from_=70,
+            to=135,
+            orient=tk.HORIZONTAL,
+            variable=self.wb_con_var,
+            length=140,
+            command=lambda v: self.wb_con_lbl.config(text=f"{int(float(v))}%"),
+        ).pack(side=tk.LEFT, padx=4)
+        self.wb_con_lbl.pack(side=tk.LEFT)
+
+        wb_btns = ttk.Frame(wb_frame)
+        wb_btns.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(wb_btns, text="🔄 歸零重設 (標準 6500K)", command=self.reset_wb_calibration).pack(side=tk.LEFT)
+        ttk.Button(wb_btns, text="🎨 立即套用至動態背景網頁", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+
+        # 2. 離線媒體校色輸出工具（給單一媒體投放與輪播清單使用）
+        bake_frame = ttk.LabelFrame(parent, text=" 2. 離線圖片 / MP4 色彩校準輸出 (供「即時媒體投放」與「輪播清單」使用) ", padding=10)
+        bake_frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            bake_frame,
+            text="說明：若你使用原生圖片/影片播放模式（非動態網頁），可透過上方色溫與飽和度參數將圖片或 MP4 轉存為校色版檔案並直接投放。",
+            foreground="#444444",
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        bake_row = ttk.Frame(bake_frame)
+        bake_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(bake_row, text="原始媒體路徑：").pack(side=tk.LEFT)
+        self.bake_src_var = tk.StringVar()
+        ttk.Entry(bake_row, textvariable=self.bake_src_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        ttk.Button(bake_row, text="選擇圖片/影片...", command=self._browse_bake_src).pack(side=tk.LEFT)
+
+        bake_btns = ttk.Frame(bake_frame)
+        bake_btns.pack(fill=tk.X)
+        ttk.Button(bake_btns, text="🎞️ 輸出校色檔案至 ~/Pictures 並立即投放", command=self.bake_and_play_calibrated_media).pack(side=tk.RIGHT)
+
+    def _on_wb_preset_selected(self, _event=None):
+        p = WB_PRESETS.get(self.wb_preset_var.get())
+        if p:
+            self.wb_temp_var.set(p["temp"])
+            self.wb_tint_var.set(p["tint"])
+            self.wb_sat_var.set(p["sat"])
+            self.wb_con_var.set(p["con"])
+            self._update_wb_labels()
+
+    def _update_wb_labels(self):
+        t = int(self.wb_temp_var.get())
+        g = int(self.wb_tint_var.get())
+        self.wb_temp_lbl.config(text=f"{t:+d}" if t != 0 else "0")
+        self.wb_tint_lbl.config(text=f"{g:+d}" if g != 0 else "0")
+        self.wb_sat_lbl.config(text=f"{int(self.wb_sat_var.get())}%")
+        self.wb_con_lbl.config(text=f"{int(self.wb_con_var.get())}%")
+
+    def reset_wb_calibration(self):
+        self.wb_preset_var.set("標準白平衡 (6500K 預設)")
+        self.wb_temp_var.set(0)
+        self.wb_tint_var.set(0)
+        self.wb_sat_var.set(100)
+        self.wb_con_var.set(100)
+        self._update_wb_labels()
+        self.launch_bg_clock_web()
+
+    def _browse_bake_src(self):
+        path = filedialog.askopenfilename(
+            title="選擇要進行色溫校準的圖片或 MP4 影片",
+            filetypes=[
+                ("媒體檔案", "*.png *.jpg *.jpeg *.webp *.mp4 *.mov *.mkv"),
+                ("所有檔案", "*.*"),
+            ],
+        )
+        if path:
+            self.bake_src_var.set(path)
+
+    def bake_and_play_calibrated_media(self):
+        src = self.bake_src_var.get().strip()
+        if not src or not os.path.exists(src):
+            messagebox.showwarning("提示", "請先選擇有效的原始圖片或影片檔案。")
+            return
+
+        t_val = int(self.wb_temp_var.get()) / 100.0
+        g_val = int(self.wb_tint_var.get()) / 100.0
+        sat_val = round(int(self.wb_sat_var.get()) / 100.0, 2)
+        con_val = round(int(self.wb_con_var.get()) / 100.0, 2)
+
+        rs = round(max(-0.5, min(0.5, t_val * 0.45 - g_val * 0.2)), 3)
+        gs = round(max(-0.5, min(0.5, -g_val * 0.45)), 3)
+        bs = round(max(-0.5, min(0.5, -t_val * 0.55 - g_val * 0.2)), 3)
+
+        out_dir = Path.home() / "Pictures/calibrated"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        src_path = Path(src)
+        out_path = out_dir / f"{src_path.stem}_calibrated{src_path.suffix}"
+
+        vf = f"colorbalance=rs={rs}:gs={gs}:bs={bs}:rm={rs}:gm={gs}:bm={bs},eq=saturation={sat_val}:contrast={con_val}"
+        self.set_log(f"執行中：正在透過 ffmpeg 輸出校色檔案 {out_path.name}...")
+
+        def worker():
+            cmd = ["ffmpeg", "-y", "-i", str(src_path), "-vf", vf]
+            if src_path.suffix.lower() in {".mp4", ".mov", ".mkv"}:
+                cmd += ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-an"]
+            cmd.append(str(out_path))
+
+            ok, out = run_cmd(cmd, timeout=60)
+            if ok and out_path.exists():
+                self.root.after(0, lambda: self.media_path_var.set(str(out_path)))
+                ok_show, out_show = run_ssp_cmd(["show", str(out_path), "--fit", self.fit_var.get()])
+                if not ok_show and "unexpected argument" in out_show:
+                    ok_show, out_show = run_ssp_cmd(["show", str(out_path)])
+                if ok_show:
+                    self.set_log(f"成功：已輸出校色檔並投放 ({out_path.name})")
+                else:
+                    self.set_log(f"已輸出至 {out_path}，但投放失敗：{out_show}")
+            else:
+                self.set_log(f"失敗：ffmpeg 校色處理錯誤 -> {out}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _update_crop_labels(self):
         self.web_posx_lbl.config(text=f"{int(self.web_posx_var.get())}%")
         self.web_posy_lbl.config(text=f"{int(self.web_posy_var.get())}%")
@@ -762,6 +961,10 @@ class SSPControllerApp:
         posx_val = int(self.web_posx_var.get())
         posy_val = int(self.web_posy_var.get())
         zoom_val = int(self.web_zoom_var.get())
+        temp_val = int(self.wb_temp_var.get())
+        tint_val = int(self.wb_tint_var.get())
+        sat_val = int(self.wb_sat_var.get())
+        con_val = int(self.wb_con_var.get())
 
         query = urllib.parse.urlencode({
             "bg": bg_path,
@@ -771,10 +974,14 @@ class SSPControllerApp:
             "posx": posx_val,
             "posy": posy_val,
             "zoom": zoom_val,
+            "temp": temp_val,
+            "tint": tint_val,
+            "sat": sat_val,
+            "con": con_val,
         })
         full_url = f"file://{CLOCK_HTML_PATH}?{query}"
 
-        self.set_log("執行中：啟動動態背景時鐘網頁...")
+        self.set_log("執行中：啟動動態背景時鐘與色溫校準網頁...")
 
         def worker():
             try:
@@ -792,7 +999,7 @@ class SSPControllerApp:
 
                 ok, out = run_ssp_cmd(["web", full_url], timeout=15)
                 if ok:
-                    self.set_log(f"成功：已套用動態背景與裁切 (X:{posx_val}% Y:{posy_val}% 縮放:{zoom_val}%)")
+                    self.set_log(f"成功：已套用動態背景與色溫校準 (色溫:{temp_val:+d} 色調:{tint_val:+d})")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
@@ -1040,7 +1247,16 @@ class SSPControllerApp:
                     self.web_posy_var.set(int(float(qs["posy"][0])))
                 if "zoom" in qs:
                     self.web_zoom_var.set(int(float(qs["zoom"][0])))
+                if "temp" in qs:
+                    self.wb_temp_var.set(int(float(qs["temp"][0])))
+                if "tint" in qs:
+                    self.wb_tint_var.set(int(float(qs["tint"][0])))
+                if "sat" in qs:
+                    self.wb_sat_var.set(int(float(qs["sat"][0])))
+                if "con" in qs:
+                    self.wb_con_var.set(int(float(qs["con"][0])))
                 self._update_crop_labels()
+                self._update_wb_labels()
 
             sched_blocks = re.findall(r"\[\[schedule\]\](.*?)(?=\n\[|\Z)", text, re.S)
             if sched_blocks:
