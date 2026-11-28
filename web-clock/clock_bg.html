@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=1920, height=462, initial-scale=1.0" />
-  <title>9.2" Dynamic Background Clock, Weather & Telemetry</title>
+  <title>9.2" Dynamic Background Clock, Weather & AI Telemetry</title>
   <style>
     * {
       box-sizing: border-box;
@@ -99,6 +99,22 @@
       display: flex;
     }
 
+    .ai-only {
+      display: none !important;
+    }
+
+    body.mode-ai .std-only {
+      display: none !important;
+    }
+
+    body.mode-ai .ai-only {
+      display: grid !important;
+    }
+
+    body.mode-ai .ai-badge {
+      display: inline-block !important;
+    }
+
     #wb-calib-overlay {
       position: fixed;
       inset: 0;
@@ -119,23 +135,23 @@
     }
 
     .stats-card {
-      width: 610px;
+      width: 630px;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
 
     .split-wing-card {
-      width: 520px;
+      width: 530px;
       flex-direction: column;
       justify-content: center;
       gap: 14px;
-      min-height: 280px;
+      min-height: 290px;
     }
 
     .stat-block {
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
     }
 
     .stat-header {
@@ -160,24 +176,16 @@
     }
 
     .stat-value {
-      font-size: 26px;
+      font-size: 25px;
       font-weight: 700;
       color: var(--cpu-color, #38bdf8);
       text-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
       transition: color 0.35s ease;
     }
 
-    .cpu-val-text {
-      color: var(--cpu-color, #38bdf8);
-    }
-
-    .gpu-val-text {
-      color: var(--gpu-color, #e879f9);
-    }
-
-    .mem-val-text {
-      color: var(--mem-color, #34d399);
-    }
+    .cpu-val-text { color: var(--cpu-color, #38bdf8); }
+    .gpu-val-text { color: var(--gpu-color, #e879f9); }
+    .mem-val-text { color: var(--mem-color, #34d399); }
 
     .progress-track {
       width: 100%;
@@ -195,13 +203,8 @@
       transition: width 0.5s ease, background-color 0.35s ease;
     }
 
-    .progress-fill.gpu {
-      background: var(--gpu-color, #e879f9);
-    }
-
-    .progress-fill.mem {
-      background: var(--mem-color, #34d399);
-    }
+    .progress-fill.gpu { background: var(--gpu-color, #e879f9); }
+    .progress-fill.mem { background: var(--mem-color, #34d399); }
 
     .metrics-grid {
       display: grid;
@@ -216,7 +219,7 @@
     .split-metrics-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 14px 14px;
+      gap: 12px 12px;
       font-variant-numeric: tabular-nums;
     }
 
@@ -232,8 +235,8 @@
     .split-wing-card .metric-pill {
       flex-direction: column;
       align-items: flex-start;
-      gap: 6px;
-      padding: 14px 18px;
+      gap: 5px;
+      padding: 12px 16px;
       border-radius: 16px;
     }
 
@@ -243,25 +246,86 @@
       color: rgba(255, 255, 255, 0.8);
     }
 
-    .split-wing-card .metric-label {
-      font-size: 16px;
-    }
-
     .metric-val {
-      font-size: 19px;
+      font-size: 18px;
       font-weight: 700;
       color: #ffffff;
       text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
     }
 
     .split-wing-card .metric-val {
-      font-size: 26px;
+      font-size: 23px;
+    }
+
+    /* AI 服務狀態燈號格子 */
+    .ai-services-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px 10px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .ai-svc-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 6px 12px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ai-svc-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      color: rgba(255, 255, 255, 0.94);
+    }
+
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #64748b;
+      flex-shrink: 0;
+    }
+
+    .status-dot.online {
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+    }
+
+    .status-dot.offline {
+      background: #ef4444;
+      box-shadow: 0 0 6px rgba(239, 68, 68, 0.6);
+    }
+
+    .ai-svc-detail {
+      font-size: 13px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.72);
+    }
+
+    .ai-badge {
+      display: none;
+      padding: 2px 10px;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 700;
+      background: rgba(168, 85, 247, 0.25);
+      border: 1px solid rgba(216, 180, 254, 0.45);
+      color: #e9d5ff;
+      letter-spacing: 0.5px;
     }
 
     .net-arrow-down { color: #34d399; margin-right: 4px; }
     .net-arrow-up { color: #f472b6; margin-right: 4px; }
     .temp-icon { color: #fb923c; margin-right: 4px; }
     .power-icon { color: #facc15; margin-right: 4px; }
+    .ssd-icon { color: #60a5fa; margin-right: 4px; }
 
     .clock-card {
       display: flex;
@@ -307,7 +371,7 @@
     .date-row {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
       font-size: 24px;
       font-weight: 500;
       letter-spacing: 1px;
@@ -365,6 +429,7 @@
   <div id="dim-overlay"></div>
 
   <div id="hud-wrapper" class="align-right">
+    <!-- 單側模式（right / left）使用的整合監控卡片 -->
     <div id="unified-stats-card" class="glass-card stats-card">
       <div class="stat-block">
         <div class="stat-header">
@@ -383,7 +448,7 @@
         <div class="stat-header">
           <div>
             <span class="stat-title">GPU 負載</span>
-            <span class="stat-sub">Apple Silicon GPU</span>
+            <span class="stat-sub" data-field="gpu-detail">Apple Silicon GPU</span>
           </div>
           <span class="stat-value gpu-val-text" data-field="gpu-val">--%</span>
         </div>
@@ -405,7 +470,8 @@
         </div>
       </div>
 
-      <div class="metrics-grid">
+      <!-- 標準桌面監控四宮格 -->
+      <div class="metrics-grid std-only">
         <div class="metric-pill">
           <span class="metric-label"><span class="temp-icon">🌡️</span>晶片溫度</span>
           <span class="metric-val" data-field="soc-temp">-- °C</span>
@@ -423,8 +489,22 @@
           <span class="metric-val" data-field="net-up">0 KB/s</span>
         </div>
       </div>
+
+      <!-- AI 服務監控模式：晶片算力功耗 / SSD 讀寫 + AI 服務在線燈號 -->
+      <div class="metrics-grid ai-only">
+        <div class="metric-pill">
+          <span class="metric-label"><span class="power-icon">🧠</span>GPU / ANE 功耗</span>
+          <span class="metric-val" data-field="ai-chip-power">-- W</span>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label"><span class="ssd-icon">💾</span>SSD 讀 / 寫</span>
+          <span class="metric-val" data-field="ssd-rw">0 / 0 MB/s</span>
+        </div>
+      </div>
+      <div class="ai-services-grid ai-only" data-field="ai-services-box"></div>
     </div>
 
+    <!-- 居中模式（center）左側翼卡片：CPU / GPU / RAM -->
     <div id="split-left-card" class="glass-card split-wing-card">
       <div class="stat-block">
         <div class="stat-header">
@@ -443,7 +523,7 @@
         <div class="stat-header">
           <div>
             <span class="stat-title">GPU 負載</span>
-            <span class="stat-sub">Apple Silicon GPU</span>
+            <span class="stat-sub" data-field="gpu-detail">Apple Silicon GPU</span>
           </div>
           <span class="stat-value gpu-val-text" data-field="gpu-val">--%</span>
         </div>
@@ -466,6 +546,7 @@
       </div>
     </div>
 
+    <!-- 時鐘與即時天氣卡片 -->
     <div class="glass-card clock-card">
       <div class="time-row">
         <span id="time-main">00:00</span>
@@ -474,6 +555,7 @@
       <div class="date-row">
         <span id="date-text">2026年11月29日</span>
         <span id="weekday-text" class="weekday-badge">星期日</span>
+        <span class="ai-badge">AI MONITOR</span>
       </div>
       <div class="weather-bar">
         <div class="weather-main">
@@ -486,8 +568,9 @@
       </div>
     </div>
 
+    <!-- 居中模式（center）右側翼卡片 -->
     <div id="split-right-card" class="glass-card split-wing-card">
-      <div class="split-metrics-grid">
+      <div class="split-metrics-grid std-only">
         <div class="metric-pill">
           <span class="metric-label"><span class="temp-icon">🌡️</span>晶片溫度</span>
           <span class="metric-val" data-field="soc-temp">-- °C</span>
@@ -505,6 +588,18 @@
           <span class="metric-val" data-field="net-up">0 KB/s</span>
         </div>
       </div>
+
+      <div class="split-metrics-grid ai-only">
+        <div class="metric-pill">
+          <span class="metric-label"><span class="power-icon">🧠</span>GPU / ANE 功耗</span>
+          <span class="metric-val" data-field="ai-chip-power">-- W</span>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label"><span class="ssd-icon">💾</span>SSD 讀 / 寫</span>
+          <span class="metric-val" data-field="ssd-rw">0 / 0 MB/s</span>
+        </div>
+      </div>
+      <div class="ai-services-grid ai-only" data-field="ai-services-box"></div>
     </div>
   </div>
 
@@ -564,6 +659,11 @@
     }
 
     const params = new URLSearchParams(window.location.search);
+    const hudMode = params.get("mode") || "standard";
+    if (hudMode === "ai") {
+      document.body.classList.add("mode-ai");
+    }
+
     const rawBg = params.get("bg") || "/Users/kidsmacmini/Pictures/bg_test.jpg";
     const dim = parseFloat(params.get("dim") ?? "0.35");
     const align = params.get("align") || "right";
@@ -776,6 +876,21 @@
       return `${Math.round(val / 1024)} KB/s`;
     }
 
+    function renderAiServices(services) {
+      const boxes = document.querySelectorAll('[data-field="ai-services-box"]');
+      if (!boxes.length) return;
+      const list = Array.isArray(services) ? services : [];
+      const html = list.map(s => {
+        const dotCls = s.online ? "online" : "offline";
+        const safeName = String(s.name || "AI").replace(/</g, "&lt;");
+        const safeDet = String(s.detail || "").replace(/</g, "&lt;");
+        return `<div class="ai-svc-pill"><div class="ai-svc-left"><span class="status-dot ${dotCls}"></span><span>${safeName}</span></div><span class="ai-svc-detail">${safeDet}</span></div>`;
+      }).join("");
+      boxes.forEach(b => {
+        b.innerHTML = html;
+      });
+    }
+
     async function fetchStats() {
       try {
         const res = await fetch("http://127.0.0.1:7921/stats", { cache: "no-store" });
@@ -784,11 +899,14 @@
 
         const cpuNum = Number(data.cpu_percent || 0);
         setFieldAll("cpu-val", `${cpuNum.toFixed(1)}%`);
-        setFieldAll("cpu-detail", `User ${data.cpu_user}% · Sys ${data.cpu_sys}% · Load ${data.load_1m}`);
+        const cpuPwrStr = data.cpu_power_w !== null ? ` · ${data.cpu_power_w}W` : "";
+        setFieldAll("cpu-detail", `User ${data.cpu_user}% · Sys ${data.cpu_sys}%${cpuPwrStr}`);
         applyMetricBarAll("cpu-bar", "cpu-val", cpuNum, cpuColor);
 
         const gpuNum = Number(data.gpu_percent || 0);
         setFieldAll("gpu-val", `${gpuNum.toFixed(1)}%`);
+        const tempStr = data.soc_temp_c !== null ? ` · ${data.soc_temp_c}°C` : "";
+        setFieldAll("gpu-detail", `Apple Silicon GPU${tempStr}`);
         applyMetricBarAll("gpu-bar", "gpu-val", gpuNum, gpuColor);
 
         const memNum = Number(data.mem_percent || 0);
@@ -800,6 +918,12 @@
         setFieldAll("soc-power", data.soc_power_w !== null ? `${data.soc_power_w} W` : "N/A");
         setFieldAll("net-down", formatSpeed(data.net_down_bps));
         setFieldAll("net-up", formatSpeed(data.net_up_bps));
+
+        const gp = data.gpu_power_w !== null ? `${data.gpu_power_w}W` : "--";
+        const ap = data.ane_power_w !== null ? `${data.ane_power_w}W` : "--";
+        setFieldAll("ai-chip-power", `${gp} / ${ap}`);
+        setFieldAll("ssd-rw", `${data.disk_read_mbps ?? 0} / ${data.disk_write_mbps ?? 0} MB/s`);
+        renderAiServices(data.ai_services);
 
         if (data.weather && data.weather.temp_c !== null) {
           document.getElementById("w-icon").textContent = data.weather.icon;

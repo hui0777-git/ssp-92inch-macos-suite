@@ -24,7 +24,12 @@ CONFIG_DIR = Path.home() / "Library/Application Support/sub-screen-player"
 CONFIG_PATH = CONFIG_DIR / "config.toml"
 BACKUP_PATH = CONFIG_PATH.with_suffix(".toml.bak")
 CUSTOM_PRESETS_PATH = CONFIG_DIR / "custom_presets.json"
+SCENE_PROFILES_PATH = CONFIG_DIR / "scene_profiles.json"
+AI_ENDPOINTS_PATH = CONFIG_DIR / "ai_endpoints.json"
+MENUBAR_PLIST_PATH = Path.home() / "Library/LaunchAgents/com.user.ssp-menubar.plist"
+
 CLOCK_HTML_PATH = Path.home() / "Pictures/clock_bg.html"
+MENUBAR_SCRIPT_PATH = Path.home() / "ssp_menubar.py"
 CROP_PREVIEW_PNG = Path("/tmp/ssp_crop_preview.png")
 SLEEP_SCRIPT = Path.home() / ".sleep"
 WAKEUP_SCRIPT = Path.home() / ".wakeup"
@@ -44,6 +49,78 @@ DEFAULT_PEAK_STAGES = [
     {"threshold": 65, "color": "#F59E0B"},
     {"threshold": 85, "color": "#EF4444"},
 ]
+
+DEFAULT_AI_ENDPOINTS = [
+    {"name": "Ollama LLM", "url": "http://127.0.0.1:11434/api/tags"},
+    {"name": "Local WebUI / API", "url": "http://127.0.0.1:8080/health"},
+    {"name": "Agent Service", "url": "http://127.0.0.1:8000/docs"},
+]
+
+DEFAULT_SCENE_PROFILES = {
+    "日間高效工作模式 (標準監控)": {
+        "brightness": 85,
+        "web_params": {
+            "mode": "standard",
+            "align": "right",
+            "font": "sf",
+            "clock_color": "#FFFFFF",
+            "sec_color": "#38BDF8",
+            "accent": "#38BDF8",
+            "cpu_color": "#38BDF8",
+            "gpu_color": "#E879F9",
+            "mem_color": "#34D399",
+            "card_bg": "#0A0E16",
+            "card_trans": "48",
+            "dim": "0.3",
+            "temp": "10",
+            "tint": "0",
+            "sat": "100",
+            "con": "102",
+        },
+    },
+    "AI 算力與服務監控模式 (居中雙翼)": {
+        "brightness": 85,
+        "web_params": {
+            "mode": "ai",
+            "align": "center",
+            "font": "mono",
+            "clock_color": "#00F5D4",
+            "sec_color": "#E879F9",
+            "accent": "#38BDF8",
+            "cpu_color": "#38BDF8",
+            "gpu_color": "#E879F9",
+            "mem_color": "#34D399",
+            "card_bg": "#090D16",
+            "card_trans": "42",
+            "dim": "0.45",
+            "temp": "8",
+            "tint": "0",
+            "sat": "100",
+            "con": "104",
+        },
+    },
+    "深夜護眼低藍光模式 (4200K)": {
+        "brightness": 35,
+        "web_params": {
+            "mode": "standard",
+            "align": "right",
+            "font": "rounded",
+            "clock_color": "#FFF6E9",
+            "sec_color": "#FFCC80",
+            "accent": "#FFB74D",
+            "cpu_color": "#FFB74D",
+            "gpu_color": "#FF8A65",
+            "mem_color": "#A5D6A7",
+            "card_bg": "#1A130D",
+            "card_trans": "45",
+            "dim": "0.55",
+            "temp": "36",
+            "tint": "3",
+            "sat": "92",
+            "con": "98",
+        },
+    },
+}
 
 BUILTIN_HUD_PRESETS = {
     "深海極光 (預設冰藍)": {
@@ -347,8 +424,6 @@ def update_display_section(text: str, brightness: int, rotate: int) -> str:
 
 
 class ScrollableTab(ttk.Frame):
-    """自適應寬度與滑鼠滾輪捲動的分頁容器"""
-
     def __init__(self, parent: tk.Misc):
         super().__init__(parent)
         self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
@@ -386,8 +461,6 @@ class ScrollableTab(ttk.Frame):
 
 
 class VisualCropDialog(tk.Toplevel):
-    """1920x462 比例可視化取景裁切視窗"""
-
     def __init__(self, parent_app: "SSPControllerApp", media_path: str):
         super().__init__(parent_app.root)
         self.app = parent_app
@@ -570,8 +643,8 @@ class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("880x640")
-        self.root.minsize(800, 540)
+        self.root.geometry("900x650")
+        self.root.minsize(820, 550)
 
         self.playlist: list[dict] = []
         self.bg_carousel: list[dict] = []
@@ -579,14 +652,51 @@ class SSPControllerApp:
         self.custom_hud_presets: dict[str, dict] = {}
         self.custom_theme_presets: dict[str, dict] = {}
         self.custom_wb_presets: dict[str, dict] = {}
+        self.scene_profiles: dict[str, dict] = {}
+        self.ai_endpoints: list[dict] = []
         self.swatch_widgets: list[tuple[tk.StringVar, tk.Label]] = []
         self.last_theme_preview = "clock"
+
         self._load_custom_presets()
+        self._load_scene_profiles()
+        self._load_ai_endpoints()
 
         self._build_ui()
         self._load_initial_config()
         self._sync_all_swatches()
         self.refresh_status()
+
+    def _load_scene_profiles(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        if not SCENE_PROFILES_PATH.exists():
+            self.scene_profiles = dict(DEFAULT_SCENE_PROFILES)
+            SCENE_PROFILES_PATH.write_text(json.dumps(self.scene_profiles, ensure_ascii=False, indent=2), encoding="utf-8")
+            return
+        try:
+            data = json.loads(SCENE_PROFILES_PATH.read_text(encoding="utf-8"))
+            self.scene_profiles = data if isinstance(data, dict) else dict(DEFAULT_SCENE_PROFILES)
+        except Exception:
+            self.scene_profiles = dict(DEFAULT_SCENE_PROFILES)
+
+    def _save_scene_profiles_to_disk(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        SCENE_PROFILES_PATH.write_text(json.dumps(self.scene_profiles, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _load_ai_endpoints(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        if not AI_ENDPOINTS_PATH.exists():
+            self.ai_endpoints = [dict(x) for x in DEFAULT_AI_ENDPOINTS]
+            AI_ENDPOINTS_PATH.write_text(json.dumps(self.ai_endpoints, ensure_ascii=False, indent=2), encoding="utf-8")
+            return
+        try:
+            data = json.loads(AI_ENDPOINTS_PATH.read_text(encoding="utf-8"))
+            self.ai_endpoints = data if isinstance(data, list) else [dict(x) for x in DEFAULT_AI_ENDPOINTS]
+        except Exception:
+            self.ai_endpoints = [dict(x) for x in DEFAULT_AI_ENDPOINTS]
+
+    def _save_ai_endpoints_to_disk(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        AI_ENDPOINTS_PATH.write_text(json.dumps(self.ai_endpoints, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def _load_custom_presets(self):
         if not CUSTOM_PRESETS_PATH.exists():
@@ -697,6 +807,7 @@ class SSPControllerApp:
         notebook = ttk.Notebook(main_frame)
         notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
+        tab_scene = ScrollableTab(notebook)
         tab_live = ScrollableTab(notebook)
         tab_bg = ScrollableTab(notebook)
         tab_hud = ScrollableTab(notebook)
@@ -705,6 +816,7 @@ class SSPControllerApp:
         tab_power = ScrollableTab(notebook)
         tab_color = ScrollableTab(notebook)
 
+        notebook.add(tab_scene, text=" 場景與 AI 監控 ")
         notebook.add(tab_live, text=" 即時控制 ")
         notebook.add(tab_bg, text=" 背景與裁切 ")
         notebook.add(tab_hud, text=" 看板配色與峰值 ")
@@ -713,6 +825,7 @@ class SSPControllerApp:
         notebook.add(tab_power, text=" 排程與睡眠 ")
         notebook.add(tab_color, text=" 色溫校準 ")
 
+        self._build_scene_ai_tab(tab_scene.inner)
         self._build_live_tab(tab_live.inner)
         self._build_bg_crop_tab(tab_bg.inner)
         self._build_hud_colors_tab(tab_hud.inner)
@@ -723,6 +836,66 @@ class SSPControllerApp:
 
         self.log_var = tk.StringVar(value="就緒。")
         ttk.Label(main_frame, textvariable=self.log_var, relief=tk.SUNKEN, anchor=tk.W, padding=(8, 4)).pack(fill=tk.X)
+
+    def _build_scene_ai_tab(self, parent: ttk.Frame):
+        # 1. 整機場景模式 (Scene Profile)
+        scene_frame = ttk.LabelFrame(parent, text=" 1. 整機場景模式 (Scene Profile — 一鍵同步切換亮度、看板模式、字形、配色、色溫與輪播) ", padding=10)
+        scene_frame.pack(fill=tk.X, pady=(0, 10))
+
+        s_top = ttk.Frame(scene_frame)
+        s_top.pack(fill=tk.X, pady=(0, 8))
+
+        ttk.Button(s_top, text="🚀 立即套用選取場景", command=self.apply_selected_scene).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(s_top, text="➕ 將目前所有設定存為新場景", command=self.save_current_as_scene).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(s_top, text="🔄 覆蓋更新選取場景", command=self.overwrite_selected_scene).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(s_top, text="🗑️ 刪除場景", command=self.delete_selected_scene).pack(side=tk.RIGHT)
+
+        self.scene_listbox = tk.Listbox(scene_frame, height=4, font=("Menlo", 11))
+        self.scene_listbox.pack(fill=tk.X)
+        self._refresh_scene_listbox()
+
+        # 2. 看板監控模式與 AI 服務健康端點設定
+        ai_frame = ttk.LabelFrame(parent, text=" 2. 看板監控模式與本機 / 區網 AI 服務健康探測 ", padding=10)
+        ai_frame.pack(fill=tk.X, pady=(0, 10))
+
+        mode_row = ttk.Frame(ai_frame)
+        mode_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(mode_row, text="目前看板模式：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
+        self.hud_mode_var = tk.StringVar(value="standard")
+        ttk.Radiobutton(mode_row, text="📊 標準桌面監控 (溫度 / 整機功耗 / 網速)", variable=self.hud_mode_var, value="standard").pack(side=tk.LEFT, padx=(8, 16))
+        ttk.Radiobutton(mode_row, text="🤖 AI 服務監控 (GPU/ANE 瓦數 / SSD 讀寫 / AI 端點燈號)", variable=self.hud_mode_var, value="ai").pack(side=tk.LEFT)
+        ttk.Button(mode_row, text="套用模式", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+
+        ep_add_row = ttk.Frame(ai_frame)
+        ep_add_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(ep_add_row, text="服務名稱：").pack(side=tk.LEFT)
+        self.ai_ep_name_var = tk.StringVar(value="Mac Studio Ollama")
+        ttk.Entry(ep_add_row, textvariable=self.ai_ep_name_var, width=18).pack(side=tk.LEFT, padx=(3, 10))
+
+        ttk.Label(ep_add_row, text="探測 URL：").pack(side=tk.LEFT)
+        self.ai_ep_url_var = tk.StringVar(value="http://127.0.0.1:11434/api/tags")
+        ttk.Entry(ep_add_row, textvariable=self.ai_ep_url_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(3, 8))
+
+        ttk.Button(ep_add_row, text="+ 新增/更新", command=self.add_or_update_ai_endpoint).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(ep_add_row, text="- 刪除", command=self.remove_selected_ai_endpoint).pack(side=tk.LEFT)
+
+        self.ai_ep_listbox = tk.Listbox(ai_frame, height=4, font=("Menlo", 11))
+        self.ai_ep_listbox.pack(fill=tk.X)
+        self.ai_ep_listbox.bind("<<ListboxSelect>>", self._on_ai_ep_selected)
+        self._refresh_ai_ep_listbox()
+
+        # 3. macOS 頂部選單列 (Menu Bar) 快捷圖示控制
+        mb_frame = ttk.LabelFrame(parent, text=" 3. macOS 頂部選單列 (Menu Bar) 常駐快捷圖示 ", padding=10)
+        mb_frame.pack(fill=tk.X)
+
+        mb_row = ttk.Frame(mb_frame)
+        mb_row.pack(fill=tk.X)
+        self.menubar_status_var = tk.StringVar(value="檢查中...")
+        ttk.Label(mb_row, text="選單列圖示狀態：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
+        ttk.Label(mb_row, textvariable=self.menubar_status_var, foreground="#0066CC").pack(side=tk.LEFT, padx=(4, 15))
+
+        ttk.Button(mb_row, text="⏹ 關閉選單列圖示", command=self.stop_menubar_icon).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(mb_row, text="🖥️ 啟動並設為開機常駐選單列", command=self.start_and_enable_menubar).pack(side=tk.RIGHT)
 
     def _build_live_tab(self, parent: ttk.Frame):
         mode_frame = ttk.LabelFrame(parent, text=" 即時畫面模式與電源切換 ", padding=10)
@@ -783,7 +956,6 @@ class SSPControllerApp:
         ttk.Button(disp_frame, text="套用硬體設定", command=self.save_display_settings).pack(side=tk.RIGHT)
 
     def _build_bg_crop_tab(self, parent: ttk.Frame):
-        # 1. 單張背景媒體與取景裁切
         bg_frame = ttk.LabelFrame(parent, text=" 1. 背景媒體與 1920×462 取景裁切 ", padding=10)
         bg_frame.pack(fill=tk.X, pady=(0, 8))
 
@@ -840,8 +1012,7 @@ class SSPControllerApp:
         ).grid(row=0, column=7, sticky=tk.EW, padx=4)
         self.web_zoom_lbl.grid(row=0, column=8)
 
-        # 2. 動態背景輪播清單（每張圖可保留獨立裁切座標）
-        car_frame = ttk.LabelFrame(parent, text=" 2. 動態背景輪播清單 (選填；清單有 2 張以上時自動平滑淡入淡出輪播，時鐘數據不中斷) ", padding=10)
+        car_frame = ttk.LabelFrame(parent, text=" 2. 動態背景輪播清單 (清單有 2 張以上時自動平滑淡入淡出輪播) ", padding=10)
         car_frame.pack(fill=tk.X, pady=(0, 8))
 
         car_top = ttk.Frame(car_frame)
@@ -862,7 +1033,6 @@ class SSPControllerApp:
         self.bg_carousel_listbox.pack(fill=tk.X)
         self.bg_carousel_listbox.bind("<<ListboxSelect>>", self._on_bg_carousel_selected)
 
-        # 3. 卡片透明度、背景暗化與版面配置
         layout_frame = ttk.LabelFrame(parent, text=" 3. 卡片透明度、背景暗化與時鐘版面配置 ", padding=10)
         layout_frame.pack(fill=tk.X, pady=(0, 8))
         layout_frame.columnconfigure(1, weight=1)
@@ -1255,6 +1425,171 @@ class SSPControllerApp:
         bake_btns = ttk.Frame(bake_frame)
         bake_btns.pack(fill=tk.X)
         ttk.Button(bake_btns, text="🎞️ 輸出校色檔案至 ~/Pictures 並立即投放", command=self.bake_and_play_calibrated_media).pack(side=tk.RIGHT)
+
+    # 場景模式 (Scene Profile) 方法
+    def _refresh_scene_listbox(self):
+        self.scene_listbox.delete(0, tk.END)
+        for name, cfg in self.scene_profiles.items():
+            br = cfg.get("brightness", 80)
+            wp = cfg.get("web_params", {})
+            m_label = "AI監控" if wp.get("mode") == "ai" else "標準監控"
+            al = wp.get("align", "right")
+            tp = wp.get("temp", "0")
+            self.scene_listbox.insert(
+                tk.END,
+                f"🎬 {name}  |  亮度:{br}%  模式:{m_label}  位置:{al}  色溫:{tp}",
+            )
+
+    def _collect_current_scene_dict(self) -> dict:
+        q_dict = self._build_current_web_query_dict()
+        return {
+            "brightness": int(self.brightness_var.get()),
+            "web_params": q_dict,
+        }
+
+    def save_current_as_scene(self):
+        name = ask_custom_name("儲存為整機場景模式", "請為目前整套設定命名（包含亮度、看板模式、配色、色溫與背景）：", parent=self.root)
+        if not name or not name.strip():
+            return
+        clean_name = name.strip()
+        if clean_name in self.scene_profiles:
+            if not messagebox.askyesno("名稱重複", f"場景「{clean_name}」已存在，是否覆蓋？"):
+                return
+        self.scene_profiles[clean_name] = self._collect_current_scene_dict()
+        self._save_scene_profiles_to_disk()
+        self._refresh_scene_listbox()
+        self.set_log(f"成功：已儲存場景「{clean_name}」（選單列圖示亦可直接一鍵切換）")
+
+    def overwrite_selected_scene(self):
+        sel = self.scene_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("提示", "請先在列表中點選要覆蓋更新的場景名稱。")
+            return
+        name = list(self.scene_profiles.keys())[sel[0]]
+        self.scene_profiles[name] = self._collect_current_scene_dict()
+        self._save_scene_profiles_to_disk()
+        self._refresh_scene_listbox()
+        self.scene_listbox.selection_set(sel[0])
+        self.set_log(f"成功：已將目前所有參數更新至場景「{name}」")
+
+    def delete_selected_scene(self):
+        sel = self.scene_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("提示", "請先在列表中點選要刪除的場景。")
+            return
+        name = list(self.scene_profiles.keys())[sel[0]]
+        if messagebox.askyesno("確認刪除", f"確定要刪除場景「{name}」嗎？"):
+            del self.scene_profiles[name]
+            self._save_scene_profiles_to_disk()
+            self._refresh_scene_listbox()
+            self.set_log(f"已刪除場景「{name}」")
+
+    def apply_selected_scene(self):
+        sel = self.scene_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("提示", "請先在列表中點選要套用的場景。")
+            return
+        name = list(self.scene_profiles.keys())[sel[0]]
+        cfg = self.scene_profiles[name]
+
+        br = int(cfg.get("brightness", 80))
+        self.brightness_var.set(br)
+        self.brightness_label.config(text=f"{br}%")
+
+        wp = cfg.get("web_params", {})
+        if isinstance(wp, dict):
+            self._apply_query_dict_to_vars(wp)
+
+        self.save_display_settings()
+        self.launch_bg_clock_web()
+        self.set_log(f"成功：已一鍵切換至場景「{name}」")
+
+    # AI 服務健康端點管理
+    def _refresh_ai_ep_listbox(self):
+        self.ai_ep_listbox.delete(0, tk.END)
+        for idx, ep in enumerate(self.ai_endpoints, start=1):
+            self.ai_ep_listbox.insert(tk.END, f"{idx}. [{ep['name']}]  {ep['url']}")
+
+    def _on_ai_ep_selected(self, _event=None):
+        sel = self.ai_ep_listbox.curselection()
+        if not sel:
+            return
+        ep = self.ai_endpoints[sel[0]]
+        self.ai_ep_name_var.set(ep["name"])
+        self.ai_ep_url_var.set(ep["url"])
+
+    def add_or_update_ai_endpoint(self):
+        name = self.ai_ep_name_var.get().strip()
+        url = self.ai_ep_url_var.get().strip()
+        if not name or not url.startswith(("http://", "https://")):
+            messagebox.showwarning("格式錯誤", "請輸入服務名稱以及以 http:// 或 https:// 開頭的探測網址。")
+            return
+        updated = False
+        for ep in self.ai_endpoints:
+            if ep["name"] == name:
+                ep["url"] = url
+                updated = True
+                break
+        if not updated:
+            self.ai_endpoints.append({"name": name, "url": url})
+        self._save_ai_endpoints_to_disk()
+        self._refresh_ai_ep_listbox()
+        self.set_log(f"{'已更新' if updated else '已新增'} AI 探測端點：{name}")
+
+    def remove_selected_ai_endpoint(self):
+        sel = self.ai_ep_listbox.curselection()
+        if not sel:
+            return
+        for idx in reversed(sel):
+            del self.ai_endpoints[idx]
+        self._save_ai_endpoints_to_disk()
+        self._refresh_ai_ep_listbox()
+
+    # 頂部選單列常駐控制
+    def start_and_enable_menubar(self):
+        if not MENUBAR_SCRIPT_PATH.exists():
+            messagebox.showerror("錯誤", f"找不到選單列腳本：{MENUBAR_SCRIPT_PATH}")
+            return
+        py_bin = "/opt/homebrew/bin/python3.12" if os.path.exists("/opt/homebrew/bin/python3.12") else "/usr/bin/python3"
+        plist_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.user.ssp-menubar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{py_bin}</string>
+    <string>{MENUBAR_SCRIPT_PATH}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/ssp_menubar.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/ssp_menubar.log</string>
+</dict>
+</plist>
+"""
+        MENUBAR_PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        MENUBAR_PLIST_PATH.write_text(plist_xml, encoding="utf-8")
+        run_cmd(["launchctl", "unload", str(MENUBAR_PLIST_PATH)])
+        run_cmd(["pkill", "-f", str(MENUBAR_SCRIPT_PATH)])
+        ok, out = run_cmd(["launchctl", "load", str(MENUBAR_PLIST_PATH)])
+        if ok:
+            self.set_log("成功：已啟動頂部選單列圖示 (🖥️) 並設為開機自動常駐")
+        else:
+            self.set_log(f"失敗：{out}")
+        self.root.after(600, self.refresh_status)
+
+    def stop_menubar_icon(self):
+        if MENUBAR_PLIST_PATH.exists():
+            run_cmd(["launchctl", "unload", str(MENUBAR_PLIST_PATH)])
+        run_cmd(["pkill", "-f", str(MENUBAR_SCRIPT_PATH)])
+        self.set_log("已停止頂部選單列圖示")
+        self.root.after(500, self.refresh_status)
 
     # 動態背景輪播清單操作方法
     def _refresh_bg_carousel_ui(self):
@@ -1700,24 +2035,16 @@ class SSPControllerApp:
             self.web_zoom_var.set(100)
             self._update_crop_labels()
 
-    def launch_bg_clock_web(self):
-        if not CLOCK_HTML_PATH.exists():
-            messagebox.showwarning("找不到網頁", f"請先建立網頁檔案：{CLOCK_HTML_PATH}")
-            return
-
+    def _build_current_web_query_dict(self) -> dict[str, str]:
         valid_carousel = [item for item in self.bg_carousel if os.path.exists(item["path"])]
         bg_path = self.web_bg_var.get().strip()
-
         if valid_carousel:
             primary_bg = valid_carousel[0]["path"]
             posx_val = int(valid_carousel[0]["posx"])
             posy_val = int(valid_carousel[0]["posy"])
             zoom_val = int(valid_carousel[0]["zoom"])
         else:
-            if not bg_path or not os.path.exists(bg_path):
-                messagebox.showwarning("提示", "請先選擇有效的背景圖片、GIF 或 MP4 檔案，或加入輪播清單。")
-                return
-            primary_bg = bg_path
+            primary_bg = bg_path if (bg_path and os.path.exists(bg_path)) else str(Path.home() / "Pictures/bg_test.jpg")
             posx_val = int(self.web_posx_var.get())
             posy_val = int(self.web_posy_var.get())
             zoom_val = int(self.web_zoom_var.get())
@@ -1745,15 +2072,11 @@ class SSPControllerApp:
         card_bg = self.web_card_bg_var.get().strip() or "#0A0E16"
         peaks_str = serialize_peaks(self.peak_stages) if self.peak_enabled_var.get() else ""
 
-        temp_val = int(self.wb_temp_var.get())
-        tint_val = int(self.wb_tint_var.get())
-        sat_val = int(self.wb_sat_var.get())
-        con_val = int(self.wb_con_var.get())
-
         q_dict = {
+            "mode": self.hud_mode_var.get(),
             "bg": primary_bg,
-            "dim": dim_val,
-            "card_trans": card_trans_val,
+            "dim": str(dim_val),
+            "card_trans": str(card_trans_val),
             "align": align_val,
             "font": font_code,
             "clock_color": clock_c,
@@ -1764,22 +2087,120 @@ class SSPControllerApp:
             "mem_color": mem_c,
             "card_bg": card_bg,
             "peaks": peaks_str,
-            "posx": posx_val,
-            "posy": posy_val,
-            "zoom": zoom_val,
-            "temp": temp_val,
-            "tint": tint_val,
-            "sat": sat_val,
-            "con": con_val,
-            "interval": interval_val,
+            "posx": str(posx_val),
+            "posy": str(posy_val),
+            "zoom": str(zoom_val),
+            "temp": str(int(self.wb_temp_var.get())),
+            "tint": str(int(self.wb_tint_var.get())),
+            "sat": str(int(self.wb_sat_var.get())),
+            "con": str(int(self.wb_con_var.get())),
+            "interval": str(interval_val),
         }
         if valid_carousel:
             q_dict["bg_list"] = json.dumps(valid_carousel, ensure_ascii=False, separators=(",", ":"))
+        return q_dict
 
+    def _apply_query_dict_to_vars(self, qs: dict):
+        def get_one(k: str) -> str | None:
+            val = qs.get(k)
+            if isinstance(val, list):
+                return val[0] if val else None
+            return str(val) if val is not None else None
+
+        m_val = get_one("mode")
+        if m_val in {"standard", "ai"}:
+            self.hud_mode_var.set(m_val)
+        bg_v = get_one("bg")
+        if bg_v:
+            self.web_bg_var.set(bg_v)
+        iv_v = get_one("interval")
+        if iv_v:
+            self.bg_interval_var.set(str(int(float(iv_v))))
+        bgl_v = get_one("bg_list")
+        if bgl_v:
+            try:
+                loaded_list = json.loads(bgl_v)
+                if isinstance(loaded_list, list):
+                    self.bg_carousel = [
+                        {
+                            "path": str(x["path"]),
+                            "posx": int(x.get("posx", 50)),
+                            "posy": int(x.get("posy", 50)),
+                            "zoom": int(x.get("zoom", 100)),
+                        }
+                        for x in loaded_list
+                        if isinstance(x, dict) and "path" in x
+                    ]
+                    self._refresh_bg_carousel_ui()
+            except Exception:
+                pass
+        dim_v = get_one("dim")
+        if dim_v is not None:
+            dp = int(round(float(dim_v) * 100))
+            self.web_dim_var.set(dp)
+            self.web_dim_entry_var.set(str(dp))
+        ct_v = get_one("card_trans")
+        if ct_v is not None:
+            ct = int(float(ct_v))
+            self.web_card_trans_var.set(ct)
+            self.web_card_trans_entry_var.set(str(ct))
+        al_v = get_one("align")
+        if al_v:
+            self.web_align_var.set(al_v)
+        fn_v = get_one("font")
+        if fn_v and fn_v in CLOCK_FONT_REV:
+            self.web_font_var.set(CLOCK_FONT_REV[fn_v])
+        for key, var in [
+            ("clock_color", self.web_clock_color_var),
+            ("sec_color", self.web_sec_color_var),
+            ("accent", self.web_accent_var),
+            ("cpu_color", self.web_cpu_color_var),
+            ("gpu_color", self.web_gpu_color_var),
+            ("mem_color", self.web_mem_color_var),
+            ("card_bg", self.web_card_bg_var),
+        ]:
+            cv = get_one(key)
+            if cv:
+                var.set(cv.upper())
+        pk_v = get_one("peaks")
+        if pk_v is not None:
+            if pk_v.strip():
+                self.peak_enabled_var.set(True)
+                self.peak_stages = parse_peaks_string(pk_v)
+            else:
+                self.peak_enabled_var.set(False)
+            self._refresh_peak_listbox()
+        for key, var in [
+            ("posx", self.web_posx_var),
+            ("posy", self.web_posy_var),
+            ("zoom", self.web_zoom_var),
+            ("temp", self.wb_temp_var),
+            ("tint", self.wb_tint_var),
+            ("sat", self.wb_sat_var),
+            ("con", self.wb_con_var),
+        ]:
+            nv = get_one(key)
+            if nv is not None:
+                var.set(int(float(nv)))
+        self._update_crop_labels()
+        self._update_wb_labels()
+
+    def launch_bg_clock_web(self):
+        if not CLOCK_HTML_PATH.exists():
+            messagebox.showwarning("找不到網頁", f"請先建立網頁檔案：{CLOCK_HTML_PATH}")
+            return
+
+        valid_carousel = [item for item in self.bg_carousel if os.path.exists(item["path"])]
+        bg_path = self.web_bg_var.get().strip()
+        if not valid_carousel and (not bg_path or not os.path.exists(bg_path)):
+            messagebox.showwarning("提示", "請先選擇有效的背景圖片、GIF 或 MP4 檔案，或加入輪播清單。")
+            return
+
+        q_dict = self._build_current_web_query_dict()
         query = urllib.parse.urlencode(q_dict)
         full_url = f"file://{CLOCK_HTML_PATH}?{query}"
 
-        self.set_log("執行中：啟動動態背景時鐘與輪播網頁...")
+        self.set_log("執行中：啟動動態背景看板網頁...")
 
         def worker():
             try:
@@ -1797,10 +2218,8 @@ class SSPControllerApp:
 
                 ok, out = run_ssp_cmd(["web", full_url], timeout=15)
                 if ok:
-                    if len(valid_carousel) > 1:
-                        self.set_log(f"成功：已啟動動態背景輪播（共 {len(valid_carousel)} 張，每 {interval_val} 秒切換）")
-                    else:
-                        self.set_log(f"成功：已套用動態背景 (位置:{align_val} 透明度:{card_trans_val}% 暗化:{dim_pct}%)")
+                    m_txt = "AI 服務監控" if q_dict["mode"] == "ai" else "標準監控"
+                    self.set_log(f"成功：已套用動態背景 ({m_txt} · 位置:{q_dict['align']} · 透明度:{q_dict['card_trans']}%)")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
@@ -1949,9 +2368,13 @@ class SSPControllerApp:
                         sw_text = "已啟用 (started)" if state == "started" else f"已停用 ({state})"
                         break
 
+            ok_mb, _ = run_cmd(["pgrep", "-f", str(MENUBAR_SCRIPT_PATH)])
+            mb_text = "運行中 (頂部選單列常駐 🖥️)" if ok_mb else "未啟動"
+
             self.root.after(0, lambda: self.device_var.set(dev_text))
             self.root.after(0, lambda: self.service_var.set(srv_text))
             self.root.after(0, lambda: self.sleepwatcher_var.set(sw_text))
+            self.root.after(0, lambda: self.menubar_status_var.set(mb_text))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2082,79 +2505,7 @@ class SSPControllerApp:
             if web_m:
                 parsed = urllib.parse.urlparse(web_m.group(1))
                 qs = urllib.parse.parse_qs(parsed.query)
-                if "bg" in qs:
-                    self.web_bg_var.set(qs["bg"][0])
-                if "interval" in qs:
-                    self.bg_interval_var.set(str(int(float(qs["interval"][0]))))
-                if "bg_list" in qs:
-                    try:
-                        loaded_list = json.loads(qs["bg_list"][0])
-                        if isinstance(loaded_list, list):
-                            self.bg_carousel = [
-                                {
-                                    "path": str(x["path"]),
-                                    "posx": int(x.get("posx", 50)),
-                                    "posy": int(x.get("posy", 50)),
-                                    "zoom": int(x.get("zoom", 100)),
-                                }
-                                for x in loaded_list
-                                if isinstance(x, dict) and "path" in x
-                            ]
-                            self._refresh_bg_carousel_ui()
-                    except Exception:
-                        pass
-                if "dim" in qs:
-                    dp = int(round(float(qs["dim"][0]) * 100))
-                    self.web_dim_var.set(dp)
-                    self.web_dim_entry_var.set(str(dp))
-                if "card_trans" in qs:
-                    ct = int(float(qs["card_trans"][0]))
-                    self.web_card_trans_var.set(ct)
-                    self.web_card_trans_entry_var.set(str(ct))
-                if "align" in qs:
-                    self.web_align_var.set(qs["align"][0])
-                if "font" in qs and qs["font"][0] in CLOCK_FONT_REV:
-                    self.web_font_var.set(CLOCK_FONT_REV[qs["font"][0]])
-                if "clock_color" in qs:
-                    self.web_clock_color_var.set(qs["clock_color"][0].upper())
-                if "sec_color" in qs:
-                    self.web_sec_color_var.set(qs["sec_color"][0].upper())
-                if "accent" in qs:
-                    self.web_accent_var.set(qs["accent"][0].upper())
-                if "cpu_color" in qs:
-                    self.web_cpu_color_var.set(qs["cpu_color"][0].upper())
-                elif "accent" in qs:
-                    self.web_cpu_color_var.set(qs["accent"][0].upper())
-                if "gpu_color" in qs:
-                    self.web_gpu_color_var.set(qs["gpu_color"][0].upper())
-                if "mem_color" in qs:
-                    self.web_mem_color_var.set(qs["mem_color"][0].upper())
-                if "card_bg" in qs:
-                    self.web_card_bg_var.set(qs["card_bg"][0].upper())
-                if "peaks" in qs:
-                    raw_pk = qs["peaks"][0].strip()
-                    if raw_pk:
-                        self.peak_enabled_var.set(True)
-                        self.peak_stages = parse_peaks_string(raw_pk)
-                    else:
-                        self.peak_enabled_var.set(False)
-                    self._refresh_peak_listbox()
-                if "posx" in qs:
-                    self.web_posx_var.set(int(float(qs["posx"][0])))
-                if "posy" in qs:
-                    self.web_posy_var.set(int(float(qs["posy"][0])))
-                if "zoom" in qs:
-                    self.web_zoom_var.set(int(float(qs["zoom"][0])))
-                if "temp" in qs:
-                    self.wb_temp_var.set(int(float(qs["temp"][0])))
-                if "tint" in qs:
-                    self.wb_tint_var.set(int(float(qs["tint"][0])))
-                if "sat" in qs:
-                    self.wb_sat_var.set(int(float(qs["sat"][0])))
-                if "con" in qs:
-                    self.wb_con_var.set(int(float(qs["con"][0])))
-                self._update_crop_labels()
-                self._update_wb_labels()
+                self._apply_query_dict_to_vars(qs)
 
                 for k, v in self._get_all_wb_presets().items():
                     if (
