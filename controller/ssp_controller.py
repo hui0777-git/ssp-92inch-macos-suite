@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
+import json
 import os
 import re
 import shutil
@@ -8,7 +9,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, colorchooser
+from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
 
 EXTRA_PATHS = [
     os.path.expanduser("~/.local/bin"),
@@ -19,23 +20,26 @@ EXTRA_PATHS = [
 ENV = os.environ.copy()
 ENV["PATH"] = ":".join(EXTRA_PATHS) + ":" + ENV.get("PATH", "")
 
-CONFIG_PATH = Path.home() / "Library/Application Support/sub-screen-player/config.toml"
+CONFIG_DIR = Path.home() / "Library/Application Support/sub-screen-player"
+CONFIG_PATH = CONFIG_DIR / "config.toml"
 BACKUP_PATH = CONFIG_PATH.with_suffix(".toml.bak")
+CUSTOM_PRESETS_PATH = CONFIG_DIR / "custom_presets.json"
 CLOCK_HTML_PATH = Path.home() / "Pictures/clock_bg.html"
 CROP_PREVIEW_PNG = Path("/tmp/ssp_crop_preview.png")
 SLEEP_SCRIPT = Path.home() / ".sleep"
 WAKEUP_SCRIPT = Path.home() / ".wakeup"
 SLEEP_LOG = Path("/tmp/ssp_sleep.log")
 
-THEME_PRESETS = {
+BUILTIN_THEME_PRESETS = {
     "經典純黑 (Classic Black)": {"bg": "#000000", "accent": "#00D4FF"},
+    "暖象牙白抗藍光 (Warm Ivory)": {"bg": "#14100C", "accent": "#FFEBD2"},
     "賽博龐克 (Cyberpunk)": {"bg": "#14052B", "accent": "#FF2A85"},
     "深海極光 (Oceanic Blue)": {"bg": "#061826", "accent": "#38BDF8"},
     "駭客矩陣 (Matrix Green)": {"bg": "#03140A", "accent": "#00FF66"},
     "暖陽琥珀 (Warm Amber)": {"bg": "#1C1105", "accent": "#FFB020"},
 }
 
-WB_PRESETS = {
+BUILTIN_WB_PRESETS = {
     "標準白平衡 (6500K 預設)": {"temp": 0, "tint": 0, "sat": 100, "con": 100},
     "修正螢幕偏藍 → 暖白 (5500K)": {"temp": 18, "tint": 2, "sat": 102, "con": 102},
     "修正螢幕嚴重偏藍 → 柔和暖調 (4800K)": {"temp": 30, "tint": 4, "sat": 105, "con": 102},
@@ -371,13 +375,48 @@ class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("860x720")
-        self.root.minsize(820, 680)
+        self.root.geometry("880x730")
+        self.root.minsize(840, 690)
 
         self.playlist: list[dict] = []
+        self.custom_theme_presets: dict[str, dict] = {}
+        self.custom_wb_presets: dict[str, dict] = {}
+        self._load_custom_presets()
+
         self._build_ui()
         self._load_initial_config()
         self.refresh_status()
+
+    def _load_custom_presets(self):
+        if not CUSTOM_PRESETS_PATH.exists():
+            return
+        try:
+            data = json.loads(CUSTOM_PRESETS_PATH.read_text(encoding="utf-8"))
+            self.custom_theme_presets = data.get("theme", {})
+            self.custom_wb_presets = data.get("wb", {})
+        except Exception:
+            self.custom_theme_presets = {}
+            self.custom_wb_presets = {}
+
+    def _save_custom_presets_to_disk(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "theme": self.custom_theme_presets,
+            "wb": self.custom_wb_presets,
+        }
+        CUSTOM_PRESETS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _get_all_theme_presets(self) -> dict[str, dict]:
+        merged = dict(BUILTIN_THEME_PRESETS)
+        for name, vals in self.custom_theme_presets.items():
+            merged[f"[自訂] {name}"] = vals
+        return merged
+
+    def _get_all_wb_presets(self) -> dict[str, dict]:
+        merged = dict(BUILTIN_WB_PRESETS)
+        for name, vals in self.custom_wb_presets.items():
+            merged[f"[自訂] {name}"] = vals
+        return merged
 
     def _build_ui(self):
         main_frame = ttk.Frame(self.root, padding=12)
@@ -578,7 +617,8 @@ class SSPControllerApp:
         ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
         ttk.Button(btn_row, text="🖼️ 立即套用動態背景與裁切", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
-        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (僅支援 #RRGGBB 色碼) ", padding=10)
+        # 區塊 2：內建儀表板與時鐘純色主題（支援自訂儲存）
+        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (支援儲存自訂配色組合) ", padding=10)
         color_frame.pack(fill=tk.BOTH, expand=True)
 
         target_row = ttk.Frame(color_frame)
@@ -591,17 +631,20 @@ class SSPControllerApp:
 
         preset_row = ttk.Frame(color_frame)
         preset_row.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(preset_row, text="快速配色預設：").pack(side=tk.LEFT)
+        ttk.Label(preset_row, text="配色預設：").pack(side=tk.LEFT)
         self.preset_var = tk.StringVar(value="經典純黑 (Classic Black)")
-        preset_cb = ttk.Combobox(
+        self.theme_preset_cb = ttk.Combobox(
             preset_row,
             textvariable=self.preset_var,
-            values=list(THEME_PRESETS.keys()),
-            width=26,
+            values=list(self._get_all_theme_presets().keys()),
+            width=28,
             state="readonly",
         )
-        preset_cb.pack(side=tk.LEFT, padx=6)
-        preset_cb.bind("<<ComboboxSelected>>", self._on_preset_selected)
+        self.theme_preset_cb.pack(side=tk.LEFT, padx=6)
+        self.theme_preset_cb.bind("<<ComboboxSelected>>", self._on_preset_selected)
+
+        ttk.Button(preset_row, text="💾 儲存目前配色", command=self.save_custom_theme_preset).pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Button(preset_row, text="🗑️ 刪除自訂", command=self.delete_custom_theme_preset).pack(side=tk.LEFT)
 
         hex_row = ttk.Frame(color_frame)
         hex_row.pack(fill=tk.X, pady=(0, 8))
@@ -715,25 +758,26 @@ class SSPControllerApp:
         ttk.Button(sleep_btns, text="📄 查看睡眠日誌", command=self.view_sleep_log).pack(side=tk.RIGHT)
 
     def _build_color_tab(self, parent: ttk.Frame):
-        # 1. 白平衡與色溫即時校準（套用至動態背景網頁）
-        wb_frame = ttk.LabelFrame(parent, text=" 1. 螢幕白平衡與色溫即時校準 (光學濾鏡層，即時修正偏藍 / 偏黃 / 偏綠) ", padding=10)
+        wb_frame = ttk.LabelFrame(parent, text=" 1. 螢幕白平衡與色溫即時校準 (支援儲存自訂色溫預設) ", padding=10)
         wb_frame.pack(fill=tk.X, pady=(0, 10))
 
         preset_row = ttk.Frame(wb_frame)
         preset_row.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(preset_row, text="快速校準預設：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
+        ttk.Label(preset_row, text="校準預設：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
         self.wb_preset_var = tk.StringVar(value="標準白平衡 (6500K 預設)")
-        wb_cb = ttk.Combobox(
+        self.wb_preset_cb = ttk.Combobox(
             preset_row,
             textvariable=self.wb_preset_var,
-            values=list(WB_PRESETS.keys()),
-            width=34,
+            values=list(self._get_all_wb_presets().keys()),
+            width=33,
             state="readonly",
         )
-        wb_cb.pack(side=tk.LEFT, padx=8)
-        wb_cb.bind("<<ComboboxSelected>>", self._on_wb_preset_selected)
+        self.wb_preset_cb.pack(side=tk.LEFT, padx=6)
+        self.wb_preset_cb.bind("<<ComboboxSelected>>", self._on_wb_preset_selected)
 
-        # 色溫滑桿 (-50 冷藍 ~ +50 暖黃)
+        ttk.Button(preset_row, text="💾 儲存目前色溫", command=self.save_custom_wb_preset).pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Button(preset_row, text="🗑️ 刪除自訂", command=self.delete_custom_wb_preset).pack(side=tk.LEFT)
+
         row1 = ttk.Frame(wb_frame)
         row1.pack(fill=tk.X, pady=4)
         ttk.Label(row1, text="色溫冷暖 (冷藍 ← 0 → 暖黃)：", width=26).pack(side=tk.LEFT)
@@ -750,7 +794,6 @@ class SSPControllerApp:
         ).pack(side=tk.LEFT, padx=6)
         self.wb_temp_lbl.pack(side=tk.LEFT)
 
-        # 色調滑桿 (-50 偏綠 ~ +50 偏洋紅)
         row2 = ttk.Frame(wb_frame)
         row2.pack(fill=tk.X, pady=4)
         ttk.Label(row2, text="色調偏移 (補綠 ← 0 → 補洋紅)：", width=26).pack(side=tk.LEFT)
@@ -767,7 +810,6 @@ class SSPControllerApp:
         ).pack(side=tk.LEFT, padx=6)
         self.wb_tint_lbl.pack(side=tk.LEFT)
 
-        # 飽和度與對比度滑桿
         row3 = ttk.Frame(wb_frame)
         row3.pack(fill=tk.X, pady=4)
         ttk.Label(row3, text="背景飽和度 (%)：", width=15).pack(side=tk.LEFT)
@@ -803,7 +845,6 @@ class SSPControllerApp:
         ttk.Button(wb_btns, text="🔄 歸零重設 (標準 6500K)", command=self.reset_wb_calibration).pack(side=tk.LEFT)
         ttk.Button(wb_btns, text="🎨 立即套用至動態背景網頁", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
-        # 2. 離線媒體校色輸出工具（給單一媒體投放與輪播清單使用）
         bake_frame = ttk.LabelFrame(parent, text=" 2. 離線圖片 / MP4 色彩校準輸出 (供「即時媒體投放」與「輪播清單」使用) ", padding=10)
         bake_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -824,8 +865,75 @@ class SSPControllerApp:
         bake_btns.pack(fill=tk.X)
         ttk.Button(bake_btns, text="🎞️ 輸出校色檔案至 ~/Pictures 並立即投放", command=self.bake_and_play_calibrated_media).pack(side=tk.RIGHT)
 
+    def save_custom_theme_preset(self):
+        bg_val = self.bg_color_var.get().strip().upper()
+        accent_val = self.accent_color_var.get().strip().upper()
+        if not re.match(r"^#[0-9A-F]{6}$", bg_val) or not re.match(r"^#[0-9A-F]{6}$", accent_val):
+            messagebox.showwarning("格式錯誤", "儲存前請確認背景色碼與強調色碼均為合法的 #RRGGBB 格式。")
+            return
+
+        name = simpledialog.askstring("儲存自訂純色主題", "請輸入這組配色的名稱（例如：我的暖白）：", parent=self.root)
+        if not name or not name.strip():
+            return
+        clean_name = name.strip()
+        self.custom_theme_presets[clean_name] = {"bg": bg_val, "accent": accent_val}
+        self._save_custom_presets_to_disk()
+
+        all_keys = list(self._get_all_theme_presets().keys())
+        self.theme_preset_cb["values"] = all_keys
+        self.preset_var.set(f"[自訂] {clean_name}")
+        self.set_log(f"成功：已儲存自訂配色「{clean_name}」({bg_val} / {accent_val})")
+
+    def delete_custom_theme_preset(self):
+        sel = self.preset_var.get()
+        if not sel.startswith("[自訂] "):
+            messagebox.showinfo("提示", "內建預設無法刪除，請先選擇一個帶有 [自訂] 標記的項目。")
+            return
+        clean_name = sel[len("[自訂] "):]
+        if clean_name in self.custom_theme_presets:
+            del self.custom_theme_presets[clean_name]
+            self._save_custom_presets_to_disk()
+            all_keys = list(self._get_all_theme_presets().keys())
+            self.theme_preset_cb["values"] = all_keys
+            self.preset_var.set(all_keys[0])
+            self._on_preset_selected()
+            self.set_log(f"已刪除自訂配色「{clean_name}」")
+
+    def save_custom_wb_preset(self):
+        name = simpledialog.askstring("儲存自訂色溫預設", "請輸入這組色溫校準的名稱（例如：夜間不刺眼）：", parent=self.root)
+        if not name or not name.strip():
+            return
+        clean_name = name.strip()
+        self.custom_wb_presets[clean_name] = {
+            "temp": int(self.wb_temp_var.get()),
+            "tint": int(self.wb_tint_var.get()),
+            "sat": int(self.wb_sat_var.get()),
+            "con": int(self.wb_con_var.get()),
+        }
+        self._save_custom_presets_to_disk()
+
+        all_keys = list(self._get_all_wb_presets().keys())
+        self.wb_preset_cb["values"] = all_keys
+        self.wb_preset_var.set(f"[自訂] {clean_name}")
+        self.set_log(f"成功：已儲存自訂色溫預設「{clean_name}」")
+
+    def delete_custom_wb_preset(self):
+        sel = self.wb_preset_var.get()
+        if not sel.startswith("[自訂] "):
+            messagebox.showinfo("提示", "內建預設無法刪除，請先選擇一個帶有 [自訂] 標記的項目。")
+            return
+        clean_name = sel[len("[自訂] "):]
+        if clean_name in self.custom_wb_presets:
+            del self.custom_wb_presets[clean_name]
+            self._save_custom_presets_to_disk()
+            all_keys = list(self._get_all_wb_presets().keys())
+            self.wb_preset_cb["values"] = all_keys
+            self.wb_preset_var.set(all_keys[0])
+            self._on_wb_preset_selected()
+            self.set_log(f"已刪除自訂色溫預設「{clean_name}」")
+
     def _on_wb_preset_selected(self, _event=None):
-        p = WB_PRESETS.get(self.wb_preset_var.get())
+        p = self._get_all_wb_presets().get(self.wb_preset_var.get())
         if p:
             self.wb_temp_var.set(p["temp"])
             self.wb_tint_var.set(p["tint"])
@@ -919,7 +1027,7 @@ class SSPControllerApp:
         VisualCropDialog(self, bg_path)
 
     def _on_preset_selected(self, _event=None):
-        preset = THEME_PRESETS.get(self.preset_var.get())
+        preset = self._get_all_theme_presets().get(self.preset_var.get())
         if preset:
             self.bg_color_var.set(preset["bg"])
             self.accent_color_var.set(preset["accent"])
