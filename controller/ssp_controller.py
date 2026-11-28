@@ -850,7 +850,8 @@ class SSPControllerApp:
         ttk.Button(s_top, text="🔄 覆蓋更新選取場景", command=self.overwrite_selected_scene).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(s_top, text="🗑️ 刪除場景", command=self.delete_selected_scene).pack(side=tk.RIGHT)
 
-        self.scene_listbox = tk.Listbox(scene_frame, height=4, font=("Menlo", 11))
+        self.scene_listbox = tk.Listbox(scene_frame, height=4, font=("Menlo", 11), exportselection=False)
+        self.scene_listbox.bind("<Double-Button-1>", lambda _e: self.apply_selected_scene())
         self.scene_listbox.pack(fill=tk.X)
         self._refresh_scene_listbox()
 
@@ -1489,10 +1490,14 @@ class SSPControllerApp:
         if not sel:
             messagebox.showinfo("提示", "請先在列表中點選要套用的場景。")
             return
+        if not CLOCK_HTML_PATH.exists():
+            messagebox.showwarning("找不到網頁", f"請先建立網頁檔案：{CLOCK_HTML_PATH}")
+            return
+
         name = list(self.scene_profiles.keys())[sel[0]]
         cfg = self.scene_profiles[name]
 
-        br = int(cfg.get("brightness", 80))
+        br = max(0, min(100, int(cfg.get("brightness", 80))))
         self.brightness_var.set(br)
         self.brightness_label.config(text=f"{br}%")
 
@@ -1500,9 +1505,40 @@ class SSPControllerApp:
         if isinstance(wp, dict):
             self._apply_query_dict_to_vars(wp)
 
-        self.save_display_settings()
-        self.launch_bg_clock_web()
-        self.set_log(f"成功：已一鍵切換至場景「{name}」")
+        rotate = 180 if self.rotate_var.get() else 0
+        q_dict = self._build_current_web_query_dict()
+        full_url = f"file://{CLOCK_HTML_PATH}?{urllib.parse.urlencode(q_dict)}"
+        save_startup = self.web_startup_var.get()
+
+        self.set_log(f"執行中：正在切換至場景「{name}」...")
+
+        def worker():
+            try:
+                self._ensure_config_exists()
+                text = CONFIG_PATH.read_text(encoding="utf-8")
+                updated = update_display_section(text, br, rotate)
+                if save_startup:
+                    cleaned = remove_toml_sections(updated, {"startup"})
+                    updated = cleaned + f'
+[startup]
+show = "web"
+url = "{full_url}"
+'
+                CONFIG_PATH.write_text(updated, encoding="utf-8")
+
+                run_ssp_cmd(["brightness", str(br)])
+                run_ssp_cmd(["config", "reload"])
+                ok, out = run_ssp_cmd(["web", full_url], timeout=15)
+                if ok:
+                    self.set_log(f"成功：已切換至場景「{name}」（亮度 {br}%）")
+                else:
+                    self.set_log(f"失敗：切換場景錯誤 -> {out}")
+            except Exception as e:
+                self.set_log(f"失敗：{e}")
+            self.root.after(500, self.refresh_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
 
     # AI 服務健康端點管理
     def _refresh_ai_ep_listbox(self):
@@ -2117,6 +2153,9 @@ class SSPControllerApp:
         if iv_v:
             self.bg_interval_var.set(str(int(float(iv_v))))
         bgl_v = get_one("bg_list")
+        if not bgl_v:
+            self.bg_carousel.clear()
+            self._refresh_bg_carousel_ui()
         if bgl_v:
             try:
                 loaded_list = json.loads(bgl_v)
