@@ -347,7 +347,7 @@ def update_display_section(text: str, brightness: int, rotate: int) -> str:
 
 
 class ScrollableTab(ttk.Frame):
-    """自適應寬度與滑鼠滾輪捲動的分頁容器，避免任何視窗尺寸下內容被裁切"""
+    """自適應寬度與滑鼠滾輪捲動的分頁容器"""
 
     def __init__(self, parent: tk.Misc):
         super().__init__(parent)
@@ -485,7 +485,7 @@ class VisualCropDialog(tk.Toplevel):
         btns.pack(fill=tk.X, pady=(6, 0))
         ttk.Button(btns, text="重設置中 (50% / 50%)", command=self._reset_center).pack(side=tk.LEFT)
         ttk.Button(btns, text="取消", command=self.destroy).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(btns, text="✅ 確認並立即套用到副螢幕", command=self._confirm_and_apply).pack(side=tk.RIGHT)
+        ttk.Button(btns, text="✅ 確認並套用裁切參數", command=self._confirm_and_apply).pack(side=tk.RIGHT)
 
     def _calc_box_size(self) -> tuple[float, float]:
         z = max(1.0, self.zoom_var.get() / 100.0)
@@ -554,10 +554,14 @@ class VisualCropDialog(tk.Toplevel):
         self._redraw_crop_box()
 
     def _confirm_and_apply(self):
-        self.app.web_posx_var.set(int(round(self.posx_var.get())))
-        self.app.web_posy_var.set(int(round(self.posy_var.get())))
-        self.app.web_zoom_var.set(int(round(self.zoom_var.get())))
+        px = int(round(self.posx_var.get()))
+        py = int(round(self.posy_var.get()))
+        zm = int(round(self.zoom_var.get()))
+        self.app.web_posx_var.set(px)
+        self.app.web_posy_var.set(py)
+        self.app.web_zoom_var.set(zm)
         self.app._update_crop_labels()
+        self.app._sync_crop_to_selected_bg_carousel()
         self.destroy()
         self.app.launch_bg_clock_web()
 
@@ -566,10 +570,11 @@ class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("880x620")
-        self.root.minsize(800, 520)
+        self.root.geometry("880x640")
+        self.root.minsize(800, 540)
 
         self.playlist: list[dict] = []
+        self.bg_carousel: list[dict] = []
         self.peak_stages: list[dict] = [dict(x) for x in DEFAULT_PEAK_STAGES]
         self.custom_hud_presets: dict[str, dict] = {}
         self.custom_theme_presets: dict[str, dict] = {}
@@ -624,7 +629,6 @@ class SSPControllerApp:
         return merged
 
     def _create_color_picker_widget(self, parent: tk.Misc, var: tk.StringVar) -> ttk.Frame:
-        """產生包含即時色塊預覽、Hex 輸入框與選色鈕的緊湊元件"""
         box = ttk.Frame(parent)
         swatch = tk.Label(
             box,
@@ -668,7 +672,6 @@ class SSPControllerApp:
         main_frame = ttk.Frame(self.root, padding=10)
         main_frame.pack(fill=tk.BOTH, expand=True)
 
-        # 頂部狀態列
         status_frame = ttk.LabelFrame(main_frame, text=" 裝置與背景服務狀態 ", padding=(10, 6))
         status_frame.pack(fill=tk.X, pady=(0, 8))
 
@@ -691,7 +694,6 @@ class SSPControllerApp:
         ttk.Button(btn_box, text="停止服務", command=lambda: self._exec_async(["service", "stop"], "停止背景服務")).pack(side=tk.LEFT, padx=2)
         ttk.Button(btn_box, text="重載設定", command=lambda: self._exec_async(["config", "reload"], "重新載入設定檔")).pack(side=tk.LEFT, padx=2)
 
-        # 7 個精簡分頁（全部支援自動寬度與滾輪捲動）
         notebook = ttk.Notebook(main_frame)
         notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
@@ -719,7 +721,6 @@ class SSPControllerApp:
         self._build_power_tab(tab_power.inner)
         self._build_color_tab(tab_color.inner)
 
-        # 底部狀態日誌列
         self.log_var = tk.StringVar(value="就緒。")
         ttk.Label(main_frame, textvariable=self.log_var, relief=tk.SUNKEN, anchor=tk.W, padding=(8, 4)).pack(fill=tk.X)
 
@@ -782,12 +783,12 @@ class SSPControllerApp:
         ttk.Button(disp_frame, text="套用硬體設定", command=self.save_display_settings).pack(side=tk.RIGHT)
 
     def _build_bg_crop_tab(self, parent: ttk.Frame):
-        # 1. 背景媒體與取景裁切
-        bg_frame = ttk.LabelFrame(parent, text=" 1. 背景圖片 / GIF / MP4 與 1920×462 取景裁切 ", padding=10)
-        bg_frame.pack(fill=tk.X, pady=(0, 10))
+        # 1. 單張背景媒體與取景裁切
+        bg_frame = ttk.LabelFrame(parent, text=" 1. 背景媒體與 1920×462 取景裁切 ", padding=10)
+        bg_frame.pack(fill=tk.X, pady=(0, 8))
 
         img_row = ttk.Frame(bg_frame)
-        img_row.pack(fill=tk.X, pady=(0, 10))
+        img_row.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(img_row, text="媒體路徑：").pack(side=tk.LEFT)
         self.web_bg_var = tk.StringVar(value=str(Path.home() / "Pictures/bg_test.jpg"))
         ttk.Entry(img_row, textvariable=self.web_bg_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
@@ -839,13 +840,35 @@ class SSPControllerApp:
         ).grid(row=0, column=7, sticky=tk.EW, padx=4)
         self.web_zoom_lbl.grid(row=0, column=8)
 
-        # 2. 卡片透明度、背景暗化與版面配置
-        layout_frame = ttk.LabelFrame(parent, text=" 2. 卡片透明度、背景暗化與時鐘版面配置 ", padding=10)
-        layout_frame.pack(fill=tk.X, pady=(0, 10))
+        # 2. 動態背景輪播清單（每張圖可保留獨立裁切座標）
+        car_frame = ttk.LabelFrame(parent, text=" 2. 動態背景輪播清單 (選填；清單有 2 張以上時自動平滑淡入淡出輪播，時鐘數據不中斷) ", padding=10)
+        car_frame.pack(fill=tk.X, pady=(0, 8))
+
+        car_top = ttk.Frame(car_frame)
+        car_top.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Button(car_top, text="+ 批次加入多張圖片/影片", command=self.add_files_to_bg_carousel).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(car_top, text="+ 加入上方目前媒體與裁切", command=self.add_current_to_bg_carousel).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(car_top, text="🔄 更新選取項裁切", command=self.update_selected_bg_carousel_crop).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(car_top, text="- 移除", command=self.remove_selected_bg_carousel).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(car_top, text="清空", command=self.clear_bg_carousel).pack(side=tk.LEFT)
+
+        ttk.Label(car_top, text="秒").pack(side=tk.RIGHT)
+        self.bg_interval_var = tk.StringVar(value="30")
+        ttk.Entry(car_top, textvariable=self.bg_interval_var, width=5, justify=tk.CENTER).pack(side=tk.RIGHT, padx=3)
+        ttk.Label(car_top, text="輪播間隔：").pack(side=tk.RIGHT)
+
+        self.bg_carousel_listbox = tk.Listbox(car_frame, height=4, font=("Menlo", 11))
+        self.bg_carousel_listbox.pack(fill=tk.X)
+        self.bg_carousel_listbox.bind("<<ListboxSelect>>", self._on_bg_carousel_selected)
+
+        # 3. 卡片透明度、背景暗化與版面配置
+        layout_frame = ttk.LabelFrame(parent, text=" 3. 卡片透明度、背景暗化與時鐘版面配置 ", padding=10)
+        layout_frame.pack(fill=tk.X, pady=(0, 8))
         layout_frame.columnconfigure(1, weight=1)
         layout_frame.columnconfigure(5, weight=1)
 
-        ttk.Label(layout_frame, text="卡片透明度：").grid(row=0, column=0, sticky=tk.W, pady=4)
+        ttk.Label(layout_frame, text="卡片透明度：").grid(row=0, column=0, sticky=tk.W, pady=3)
         self.web_card_trans_var = tk.IntVar(value=54)
         self.web_card_trans_entry_var = tk.StringVar(value="54")
         ttk.Scale(
@@ -855,14 +878,14 @@ class SSPControllerApp:
             orient=tk.HORIZONTAL,
             variable=self.web_card_trans_var,
             command=self._on_trans_slider_changed,
-        ).grid(row=0, column=1, sticky=tk.EW, padx=6, pady=4)
+        ).grid(row=0, column=1, sticky=tk.EW, padx=6, pady=3)
         trans_entry = ttk.Entry(layout_frame, textvariable=self.web_card_trans_entry_var, width=5, justify=tk.CENTER)
-        trans_entry.grid(row=0, column=2, pady=4)
+        trans_entry.grid(row=0, column=2, pady=3)
         trans_entry.bind("<Return>", self._on_trans_entry_commit)
         trans_entry.bind("<FocusOut>", self._on_trans_entry_commit)
-        ttk.Label(layout_frame, text="%").grid(row=0, column=3, padx=(2, 20), pady=4)
+        ttk.Label(layout_frame, text="%").grid(row=0, column=3, padx=(2, 20), pady=3)
 
-        ttk.Label(layout_frame, text="背景暗化：").grid(row=0, column=4, sticky=tk.W, pady=4)
+        ttk.Label(layout_frame, text="背景暗化：").grid(row=0, column=4, sticky=tk.W, pady=3)
         self.web_dim_var = tk.IntVar(value=35)
         self.web_dim_entry_var = tk.StringVar(value="35")
         ttk.Scale(
@@ -872,15 +895,15 @@ class SSPControllerApp:
             orient=tk.HORIZONTAL,
             variable=self.web_dim_var,
             command=self._on_dim_slider_changed,
-        ).grid(row=0, column=5, sticky=tk.EW, padx=6, pady=4)
+        ).grid(row=0, column=5, sticky=tk.EW, padx=6, pady=3)
         dim_entry = ttk.Entry(layout_frame, textvariable=self.web_dim_entry_var, width=5, justify=tk.CENTER)
-        dim_entry.grid(row=0, column=6, pady=4)
+        dim_entry.grid(row=0, column=6, pady=3)
         dim_entry.bind("<Return>", self._on_dim_entry_commit)
         dim_entry.bind("<FocusOut>", self._on_dim_entry_commit)
-        ttk.Label(layout_frame, text="%").grid(row=0, column=7, padx=(2, 0), pady=4)
+        ttk.Label(layout_frame, text="%").grid(row=0, column=7, padx=(2, 0), pady=3)
 
         row_pos = ttk.Frame(layout_frame)
-        row_pos.grid(row=1, column=0, columnspan=8, sticky=tk.EW, pady=(8, 0))
+        row_pos.grid(row=1, column=0, columnspan=8, sticky=tk.EW, pady=(6, 0))
 
         ttk.Label(row_pos, text="時鐘字形：").pack(side=tk.LEFT)
         self.web_font_var = tk.StringVar(value="現代無襯線 (SF Pro)")
@@ -903,15 +926,13 @@ class SSPControllerApp:
         ).pack(side=tk.LEFT, padx=(4, 8))
         ttk.Label(row_pos, text="(center 自動將監控拆分成時鐘左右兩側)", foreground="#666666").pack(side=tk.LEFT)
 
-        # 底部操作列
         action_bar = ttk.Frame(parent)
         action_bar.pack(fill=tk.X, pady=(4, 0))
         self.web_startup_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(action_bar, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
-        ttk.Button(action_bar, text="🖼️ 立即套用動態背景與版面設定", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+        ttk.Button(action_bar, text="🖼️ 立即套用動態背景與輪播設定", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
     def _build_hud_colors_tab(self, parent: ttk.Frame):
-        # 1. 看板風格預設管理
         preset_frame = ttk.LabelFrame(parent, text=" 1. 看板多色風格預設管理 ", padding=10)
         preset_frame.pack(fill=tk.X, pady=(0, 10))
 
@@ -930,7 +951,6 @@ class SSPControllerApp:
         ttk.Button(preset_frame, text="➕ 另存為新風格", command=self.save_custom_hud_preset).pack(side=tk.LEFT, padx=(4, 4))
         ttk.Button(preset_frame, text="🗑️ 刪除自訂", command=self.delete_custom_hud_preset).pack(side=tk.LEFT)
 
-        # 2. 兩欄式獨立顏色矩陣（絕不水平溢出）
         colors_frame = ttk.LabelFrame(parent, text=" 2. 各區塊獨立顏色設定 (點擊左側色塊或「選色」開啟調色盤) ", padding=10)
         colors_frame.pack(fill=tk.X, pady=(0, 10))
         colors_frame.columnconfigure(1, weight=1)
@@ -958,7 +978,6 @@ class SSPControllerApp:
                 ttk.Label(colors_frame, text=lbl2).grid(row=r_idx, column=2, sticky=tk.W, pady=4, padx=(0, 6))
                 self._create_color_picker_widget(colors_frame, var2).grid(row=r_idx, column=3, sticky=tk.W, pady=4)
 
-        # 3. 峰值變色多階段設定
         peak_box = ttk.LabelFrame(parent, text=" 3. 峰值變色階段設定 (CPU / GPU / RAM 負載超過閥值時自動變色) ", padding=10)
         peak_box.pack(fill=tk.X, pady=(0, 10))
 
@@ -987,7 +1006,6 @@ class SSPControllerApp:
         self.peak_listbox.bind("<<ListboxSelect>>", self._on_peak_list_selected)
         self._refresh_peak_listbox()
 
-        # 底部套用按鈕
         apply_bar = ttk.Frame(parent)
         apply_bar.pack(fill=tk.X)
         ttk.Button(apply_bar, text="🎨 立即套用配色與峰值設定至動態背景", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
@@ -1038,7 +1056,7 @@ class SSPControllerApp:
         ttk.Button(color_btn_row, text="👁️ 切換預覽時鐘/儀表板", command=self.toggle_theme_preview_screen).pack(side=tk.RIGHT)
 
     def _build_rotation_tab(self, parent: ttk.Frame):
-        rot_frame = ttk.LabelFrame(parent, text=" 自動輪播清單設定 (開機預設循環播放) ", padding=10)
+        rot_frame = ttk.LabelFrame(parent, text=" 原生系統自動輪播清單 (開機預設循環播放) ", padding=10)
         rot_frame.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(
@@ -1237,6 +1255,91 @@ class SSPControllerApp:
         bake_btns = ttk.Frame(bake_frame)
         bake_btns.pack(fill=tk.X)
         ttk.Button(bake_btns, text="🎞️ 輸出校色檔案至 ~/Pictures 並立即投放", command=self.bake_and_play_calibrated_media).pack(side=tk.RIGHT)
+
+    # 動態背景輪播清單操作方法
+    def _refresh_bg_carousel_ui(self):
+        self.bg_carousel_listbox.delete(0, tk.END)
+        for idx, item in enumerate(self.bg_carousel, start=1):
+            fname = os.path.basename(item["path"])
+            self.bg_carousel_listbox.insert(
+                tk.END,
+                f"{idx}. {fname}   [X:{item['posx']}%  Y:{item['posy']}%  縮放:{item['zoom']}%]",
+            )
+
+    def add_files_to_bg_carousel(self):
+        paths = filedialog.askopenfilenames(
+            title="選擇要加入動態背景輪播的多張圖片、GIF 或 MP4",
+            filetypes=[
+                ("媒體檔案", "*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mov *.mkv"),
+                ("所有檔案", "*.*"),
+            ],
+        )
+        if not paths:
+            return
+        for p in paths:
+            self.bg_carousel.append({"path": p, "posx": 50, "posy": 50, "zoom": 100})
+        self._refresh_bg_carousel_ui()
+        self.set_log(f"已加入 {len(paths)} 個項目至動態背景輪播清單（共 {len(self.bg_carousel)} 項）")
+
+    def add_current_to_bg_carousel(self):
+        path = self.web_bg_var.get().strip()
+        if not path or not os.path.exists(path):
+            messagebox.showwarning("提示", "請先在上方選擇有效的背景圖片或 MP4 檔案。")
+            return
+        self.bg_carousel.append({
+            "path": path,
+            "posx": int(self.web_posx_var.get()),
+            "posy": int(self.web_posy_var.get()),
+            "zoom": int(self.web_zoom_var.get()),
+        })
+        self._refresh_bg_carousel_ui()
+        self.bg_carousel_listbox.selection_clear(0, tk.END)
+        self.bg_carousel_listbox.selection_set(tk.END)
+        self.set_log(f"已將 {os.path.basename(path)} 與目前裁切座標加入輪播清單")
+
+    def _on_bg_carousel_selected(self, _event=None):
+        sel = self.bg_carousel_listbox.curselection()
+        if not sel:
+            return
+        item = self.bg_carousel[sel[0]]
+        self.web_bg_var.set(item["path"])
+        self.web_posx_var.set(item["posx"])
+        self.web_posy_var.set(item["posy"])
+        self.web_zoom_var.set(item["zoom"])
+        self._update_crop_labels()
+
+    def _sync_crop_to_selected_bg_carousel(self):
+        sel = self.bg_carousel_listbox.curselection()
+        if not sel:
+            return
+        idx = sel[0]
+        self.bg_carousel[idx]["path"] = self.web_bg_var.get().strip()
+        self.bg_carousel[idx]["posx"] = int(self.web_posx_var.get())
+        self.bg_carousel[idx]["posy"] = int(self.web_posy_var.get())
+        self.bg_carousel[idx]["zoom"] = int(self.web_zoom_var.get())
+        self._refresh_bg_carousel_ui()
+        self.bg_carousel_listbox.selection_set(idx)
+
+    def update_selected_bg_carousel_crop(self):
+        sel = self.bg_carousel_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("提示", "請先在輪播清單中點選要更新的項目。")
+            return
+        self._sync_crop_to_selected_bg_carousel()
+        self.set_log("已將目前裁切座標更新至選取的輪播項目")
+
+    def remove_selected_bg_carousel(self):
+        sel = self.bg_carousel_listbox.curselection()
+        if not sel:
+            return
+        for idx in reversed(sel):
+            del self.bg_carousel[idx]
+        self._refresh_bg_carousel_ui()
+
+    def clear_bg_carousel(self):
+        self.bg_carousel.clear()
+        self._refresh_bg_carousel_ui()
+        self.set_log("已清空動態背景輪播清單（將改用上方單一媒體顯示）")
 
     def _on_trans_slider_changed(self, val):
         iv = int(round(float(val)))
@@ -1602,13 +1705,31 @@ class SSPControllerApp:
             messagebox.showwarning("找不到網頁", f"請先建立網頁檔案：{CLOCK_HTML_PATH}")
             return
 
+        valid_carousel = [item for item in self.bg_carousel if os.path.exists(item["path"])]
         bg_path = self.web_bg_var.get().strip()
-        if not bg_path or not os.path.exists(bg_path):
-            messagebox.showwarning("提示", "請先選擇有效的背景圖片、GIF 或 MP4 檔案。")
-            return
+
+        if valid_carousel:
+            primary_bg = valid_carousel[0]["path"]
+            posx_val = int(valid_carousel[0]["posx"])
+            posy_val = int(valid_carousel[0]["posy"])
+            zoom_val = int(valid_carousel[0]["zoom"])
+        else:
+            if not bg_path or not os.path.exists(bg_path):
+                messagebox.showwarning("提示", "請先選擇有效的背景圖片、GIF 或 MP4 檔案，或加入輪播清單。")
+                return
+            primary_bg = bg_path
+            posx_val = int(self.web_posx_var.get())
+            posy_val = int(self.web_posy_var.get())
+            zoom_val = int(self.web_zoom_var.get())
 
         self._on_dim_entry_commit()
         self._on_trans_entry_commit()
+
+        try:
+            interval_val = max(3, int(self.bg_interval_var.get().strip()))
+        except ValueError:
+            interval_val = 30
+        self.bg_interval_var.set(str(interval_val))
 
         dim_pct = int(self.web_dim_var.get())
         dim_val = round(dim_pct / 100.0, 2)
@@ -1624,16 +1745,13 @@ class SSPControllerApp:
         card_bg = self.web_card_bg_var.get().strip() or "#0A0E16"
         peaks_str = serialize_peaks(self.peak_stages) if self.peak_enabled_var.get() else ""
 
-        posx_val = int(self.web_posx_var.get())
-        posy_val = int(self.web_posy_var.get())
-        zoom_val = int(self.web_zoom_var.get())
         temp_val = int(self.wb_temp_var.get())
         tint_val = int(self.wb_tint_var.get())
         sat_val = int(self.wb_sat_var.get())
         con_val = int(self.wb_con_var.get())
 
-        query = urllib.parse.urlencode({
-            "bg": bg_path,
+        q_dict = {
+            "bg": primary_bg,
             "dim": dim_val,
             "card_trans": card_trans_val,
             "align": align_val,
@@ -1653,10 +1771,15 @@ class SSPControllerApp:
             "tint": tint_val,
             "sat": sat_val,
             "con": con_val,
-        })
+            "interval": interval_val,
+        }
+        if valid_carousel:
+            q_dict["bg_list"] = json.dumps(valid_carousel, ensure_ascii=False, separators=(",", ":"))
+
+        query = urllib.parse.urlencode(q_dict)
         full_url = f"file://{CLOCK_HTML_PATH}?{query}"
 
-        self.set_log("執行中：啟動動態背景時鐘與獨立峰值配色網頁...")
+        self.set_log("執行中：啟動動態背景時鐘與輪播網頁...")
 
         def worker():
             try:
@@ -1674,7 +1797,10 @@ class SSPControllerApp:
 
                 ok, out = run_ssp_cmd(["web", full_url], timeout=15)
                 if ok:
-                    self.set_log(f"成功：已套用動態背景 (位置:{align_val} 透明度:{card_trans_val}% 暗化:{dim_pct}%)")
+                    if len(valid_carousel) > 1:
+                        self.set_log(f"成功：已啟動動態背景輪播（共 {len(valid_carousel)} 張，每 {interval_val} 秒切換）")
+                    else:
+                        self.set_log(f"成功：已套用動態背景 (位置:{align_val} 透明度:{card_trans_val}% 暗化:{dim_pct}%)")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
@@ -1958,6 +2084,25 @@ class SSPControllerApp:
                 qs = urllib.parse.parse_qs(parsed.query)
                 if "bg" in qs:
                     self.web_bg_var.set(qs["bg"][0])
+                if "interval" in qs:
+                    self.bg_interval_var.set(str(int(float(qs["interval"][0]))))
+                if "bg_list" in qs:
+                    try:
+                        loaded_list = json.loads(qs["bg_list"][0])
+                        if isinstance(loaded_list, list):
+                            self.bg_carousel = [
+                                {
+                                    "path": str(x["path"]),
+                                    "posx": int(x.get("posx", 50)),
+                                    "posy": int(x.get("posy", 50)),
+                                    "zoom": int(x.get("zoom", 100)),
+                                }
+                                for x in loaded_list
+                                if isinstance(x, dict) and "path" in x
+                            ]
+                            self._refresh_bg_carousel_ui()
+                    except Exception:
+                        pass
                 if "dim" in qs:
                     dp = int(round(float(qs["dim"][0]) * 100))
                     self.web_dim_var.set(dp)
