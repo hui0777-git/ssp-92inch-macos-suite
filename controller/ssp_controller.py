@@ -198,7 +198,7 @@ def ask_custom_name(title: str, prompt: str, parent: tk.Misc | None = None) -> s
     wrap.pack(fill=tk.BOTH, expand=True)
     ttk.Label(wrap, text=prompt).pack(anchor=tk.W, pady=(0, 8))
     var = tk.StringVar()
-    entry = ttk.Entry(wrap, textvariable=var, width=32)
+    entry = ttk.Entry(wrap, textvariable=var, width=34)
     entry.pack(fill=tk.X, pady=(0, 10))
 
     def on_ok(_event=None):
@@ -344,6 +344,45 @@ def update_display_section(text: str, brightness: int, rotate: int) -> str:
     if not has_display:
         output += f"\n\n[display]\nbrightness = {brightness}\nrotate = {rotate}\n"
     return output
+
+
+class ScrollableTab(ttk.Frame):
+    """自適應寬度與滑鼠滾輪捲動的分頁容器，避免任何視窗尺寸下內容被裁切"""
+
+    def __init__(self, parent: tk.Misc):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.vbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vbar.set)
+
+        self.vbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.inner = ttk.Frame(self.canvas, padding=(12, 10))
+        self.win_id = self.canvas.create_window((0, 0), window=self.inner, anchor=tk.NW)
+
+        self.inner.bind("<Configure>", self._on_inner_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.canvas.bind("<Enter>", self._bind_mousewheel)
+        self.canvas.bind("<Leave>", self._unbind_mousewheel)
+
+    def _on_inner_configure(self, _event=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas_configure(self, event):
+        self.canvas.itemconfigure(self.win_id, width=event.width)
+
+    def _on_mousewheel(self, event):
+        if self.inner.winfo_reqheight() <= self.canvas.winfo_height():
+            return
+        delta = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(delta, "units")
+
+    def _bind_mousewheel(self, _event=None):
+        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+    def _unbind_mousewheel(self, _event=None):
+        self.canvas.unbind_all("<MouseWheel>")
 
 
 class VisualCropDialog(tk.Toplevel):
@@ -527,19 +566,21 @@ class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("930x840")
-        self.root.minsize(890, 790)
+        self.root.geometry("880x620")
+        self.root.minsize(800, 520)
 
         self.playlist: list[dict] = []
         self.peak_stages: list[dict] = [dict(x) for x in DEFAULT_PEAK_STAGES]
         self.custom_hud_presets: dict[str, dict] = {}
         self.custom_theme_presets: dict[str, dict] = {}
         self.custom_wb_presets: dict[str, dict] = {}
+        self.swatch_widgets: list[tuple[tk.StringVar, tk.Label]] = []
         self.last_theme_preview = "clock"
         self._load_custom_presets()
 
         self._build_ui()
         self._load_initial_config()
+        self._sync_all_swatches()
         self.refresh_status()
 
     def _load_custom_presets(self):
@@ -582,12 +623,54 @@ class SSPControllerApp:
             merged[f"[自訂] {name}"] = vals
         return merged
 
+    def _create_color_picker_widget(self, parent: tk.Misc, var: tk.StringVar) -> ttk.Frame:
+        """產生包含即時色塊預覽、Hex 輸入框與選色鈕的緊湊元件"""
+        box = ttk.Frame(parent)
+        swatch = tk.Label(
+            box,
+            width=3,
+            height=1,
+            bg=var.get() or "#000000",
+            relief=tk.SOLID,
+            borderwidth=1,
+            cursor="hand2",
+        )
+        swatch.pack(side=tk.LEFT, padx=(0, 4))
+        swatch.bind("<Button-1>", lambda _e: self._pick_color(var))
+
+        entry = ttk.Entry(box, textvariable=var, width=9, font=("Menlo", 11))
+        entry.pack(side=tk.LEFT, padx=(0, 4))
+
+        ttk.Button(box, text="選色", width=5, command=lambda: self._pick_color(var)).pack(side=tk.LEFT)
+
+        def update_swatch(*_args):
+            val = var.get().strip()
+            if re.match(r"^#[0-9a-fA-F]{6}$", val):
+                try:
+                    swatch.configure(bg=val)
+                except Exception:
+                    pass
+
+        var.trace_add("write", update_swatch)
+        self.swatch_widgets.append((var, swatch))
+        return box
+
+    def _sync_all_swatches(self):
+        for var, swatch in self.swatch_widgets:
+            val = var.get().strip()
+            if re.match(r"^#[0-9a-fA-F]{6}$", val):
+                try:
+                    swatch.configure(bg=val)
+                except Exception:
+                    pass
+
     def _build_ui(self):
-        main_frame = ttk.Frame(self.root, padding=12)
+        main_frame = ttk.Frame(self.root, padding=10)
         main_frame.pack(fill=tk.BOTH, expand=True)
 
-        status_frame = ttk.LabelFrame(main_frame, text=" 裝置與背景服務狀態 ", padding=10)
-        status_frame.pack(fill=tk.X, pady=(0, 10))
+        # 頂部狀態列
+        status_frame = ttk.LabelFrame(main_frame, text=" 裝置與背景服務狀態 ", padding=(10, 6))
+        status_frame.pack(fill=tk.X, pady=(0, 8))
 
         self.device_var = tk.StringVar(value="偵測中...")
         self.service_var = tk.StringVar(value="檢查中...")
@@ -596,41 +679,49 @@ class SSPControllerApp:
         info_grid.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         ttk.Label(info_grid, text="連接螢幕：", font=("Helvetica", 12, "bold")).grid(row=0, column=0, sticky=tk.W)
-        ttk.Label(info_grid, textvariable=self.device_var, foreground="#0066CC").grid(row=0, column=1, sticky=tk.W, padx=(4, 20))
+        ttk.Label(info_grid, textvariable=self.device_var, foreground="#0066CC").grid(row=0, column=1, sticky=tk.W, padx=(4, 16))
 
-        ttk.Label(info_grid, text="SSP 服務：", font=("Helvetica", 12, "bold")).grid(row=1, column=0, sticky=tk.W, pady=(4, 0))
-        ttk.Label(info_grid, textvariable=self.service_var, foreground="#2E7D32").grid(row=1, column=1, sticky=tk.W, padx=(4, 20), pady=(4, 0))
+        ttk.Label(info_grid, text="SSP 服務：", font=("Helvetica", 12, "bold")).grid(row=1, column=0, sticky=tk.W, pady=(2, 0))
+        ttk.Label(info_grid, textvariable=self.service_var, foreground="#2E7D32").grid(row=1, column=1, sticky=tk.W, padx=(4, 16), pady=(2, 0))
 
         btn_box = ttk.Frame(status_frame)
         btn_box.pack(side=tk.RIGHT)
-        ttk.Button(btn_box, text="重新整理", command=self.refresh_status).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_box, text="啟動服務", command=lambda: self._exec_async(["service", "start"], "啟動背景服務")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_box, text="停止服務", command=lambda: self._exec_async(["service", "stop"], "停止背景服務")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_box, text="重載設定", command=lambda: self._exec_async(["config", "reload"], "重新載入設定檔")).pack(side=tk.LEFT, padx=3)
+        ttk.Button(btn_box, text="重新整理", command=self.refresh_status).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_box, text="啟動服務", command=lambda: self._exec_async(["service", "start"], "啟動背景服務")).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_box, text="停止服務", command=lambda: self._exec_async(["service", "stop"], "停止背景服務")).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn_box, text="重載設定", command=lambda: self._exec_async(["config", "reload"], "重新載入設定檔")).pack(side=tk.LEFT, padx=2)
 
+        # 7 個精簡分頁（全部支援自動寬度與滾輪捲動）
         notebook = ttk.Notebook(main_frame)
-        notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
-        tab_live = ttk.Frame(notebook, padding=10)
-        tab_theme = ttk.Frame(notebook, padding=10)
-        tab_rot = ttk.Frame(notebook, padding=10)
-        tab_power = ttk.Frame(notebook, padding=10)
-        tab_color = ttk.Frame(notebook, padding=10)
+        tab_live = ScrollableTab(notebook)
+        tab_bg = ScrollableTab(notebook)
+        tab_hud = ScrollableTab(notebook)
+        tab_solid = ScrollableTab(notebook)
+        tab_rot = ScrollableTab(notebook)
+        tab_power = ScrollableTab(notebook)
+        tab_color = ScrollableTab(notebook)
 
-        notebook.add(tab_live, text="  即時控制與媒體  ")
-        notebook.add(tab_theme, text="  動態背景與裁切  ")
-        notebook.add(tab_rot, text="  自動輪播清單  ")
-        notebook.add(tab_power, text="  排程與睡眠同步  ")
-        notebook.add(tab_color, text="  色彩與色溫校準  ")
+        notebook.add(tab_live, text=" 即時控制 ")
+        notebook.add(tab_bg, text=" 背景與裁切 ")
+        notebook.add(tab_hud, text=" 看板配色與峰值 ")
+        notebook.add(tab_solid, text=" 內建純色主題 ")
+        notebook.add(tab_rot, text=" 自動輪播 ")
+        notebook.add(tab_power, text=" 排程與睡眠 ")
+        notebook.add(tab_color, text=" 色溫校準 ")
 
-        self._build_live_tab(tab_live)
-        self._build_theme_tab(tab_theme)
-        self._build_rotation_tab(tab_rot)
-        self._build_power_tab(tab_power)
-        self._build_color_tab(tab_color)
+        self._build_live_tab(tab_live.inner)
+        self._build_bg_crop_tab(tab_bg.inner)
+        self._build_hud_colors_tab(tab_hud.inner)
+        self._build_solid_theme_tab(tab_solid.inner)
+        self._build_rotation_tab(tab_rot.inner)
+        self._build_power_tab(tab_power.inner)
+        self._build_color_tab(tab_color.inner)
 
+        # 底部狀態日誌列
         self.log_var = tk.StringVar(value="就緒。")
-        ttk.Label(main_frame, textvariable=self.log_var, relief=tk.SUNKEN, anchor=tk.W, padding=(6, 4)).pack(fill=tk.X)
+        ttk.Label(main_frame, textvariable=self.log_var, relief=tk.SUNKEN, anchor=tk.W, padding=(8, 4)).pack(fill=tk.X)
 
     def _build_live_tab(self, parent: ttk.Frame):
         mode_frame = ttk.LabelFrame(parent, text=" 即時畫面模式與電源切換 ", padding=10)
@@ -640,9 +731,9 @@ class SSPControllerApp:
         quick_btns.pack(fill=tk.X, pady=(0, 8))
         ttk.Button(quick_btns, text="🕒 內建時鐘", command=lambda: self._exec_async(["clock"], "切換至內建時鐘")).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(quick_btns, text="📊 系統監控儀表板", command=lambda: self._exec_async(["dashboard"], "切換至儀表板")).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(quick_btns, text="🖼️ 動態背景時鐘網頁", command=self.launch_bg_clock_web).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(quick_btns, text="☀️ 開啟螢幕", command=lambda: self._exec_async(["on"], "開啟螢幕背光")).pack(side=tk.LEFT, padx=(12, 6))
-        ttk.Button(quick_btns, text="🌙 關閉螢幕", command=lambda: self._exec_async(["off"], "關閉螢幕背光")).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(quick_btns, text="🖼️ 動態背景時鐘網頁", command=self.launch_bg_clock_web).pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Button(quick_btns, text="☀️ 開啟螢幕", command=lambda: self._exec_async(["on"], "開啟螢幕背光")).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(quick_btns, text="🌙 關閉螢幕", command=lambda: self._exec_async(["off"], "關閉螢幕背光")).pack(side=tk.LEFT)
 
         web_row = ttk.Frame(mode_frame)
         web_row.pack(fill=tk.X)
@@ -655,7 +746,7 @@ class SSPControllerApp:
         media_frame.pack(fill=tk.X, pady=(0, 10))
 
         file_row = ttk.Frame(media_frame)
-        file_row.pack(fill=tk.X, pady=(0, 6))
+        file_row.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(file_row, text="檔案路徑：").pack(side=tk.LEFT)
         self.media_path_var = tk.StringVar()
         ttk.Entry(file_row, textvariable=self.media_path_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
@@ -675,7 +766,7 @@ class SSPControllerApp:
         ttk.Label(disp_frame, text="背光亮度：").pack(side=tk.LEFT)
         self.brightness_var = tk.IntVar(value=80)
         self.brightness_label = ttk.Label(disp_frame, text="80%", width=5)
-        scale = ttk.Scale(
+        ttk.Scale(
             disp_frame,
             from_=0,
             to=100,
@@ -683,242 +774,245 @@ class SSPControllerApp:
             variable=self.brightness_var,
             length=180,
             command=lambda v: self.brightness_label.config(text=f"{int(float(v))}%"),
-        )
-        scale.pack(side=tk.LEFT, padx=6)
+        ).pack(side=tk.LEFT, padx=6)
         self.brightness_label.pack(side=tk.LEFT, padx=(0, 20))
 
         self.rotate_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(disp_frame, text="畫面翻轉 180° (倒置安裝時勾選)", variable=self.rotate_var).pack(side=tk.LEFT)
-
         ttk.Button(disp_frame, text="套用硬體設定", command=self.save_display_settings).pack(side=tk.RIGHT)
 
-    def _build_theme_tab(self, parent: ttk.Frame):
-        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 滿版圖片 / GIF / MP4 動態背景＋時鐘字形、三條獨立配色與峰值變色 ", padding=8)
-        web_clock_frame.pack(fill=tk.X, pady=(0, 8))
+    def _build_bg_crop_tab(self, parent: ttk.Frame):
+        # 1. 背景媒體與取景裁切
+        bg_frame = ttk.LabelFrame(parent, text=" 1. 背景圖片 / GIF / MP4 與 1920×462 取景裁切 ", padding=10)
+        bg_frame.pack(fill=tk.X, pady=(0, 10))
 
-        img_row = ttk.Frame(web_clock_frame)
-        img_row.pack(fill=tk.X, pady=(0, 5))
-        ttk.Label(img_row, text="背景圖片/影片：").pack(side=tk.LEFT)
+        img_row = ttk.Frame(bg_frame)
+        img_row.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(img_row, text="媒體路徑：").pack(side=tk.LEFT)
         self.web_bg_var = tk.StringVar(value=str(Path.home() / "Pictures/bg_test.jpg"))
         ttk.Entry(img_row, textvariable=self.web_bg_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
         ttk.Button(img_row, text="選擇檔案...", command=self._browse_web_bg).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(img_row, text="✂️ 視覺化框選裁切", command=self.open_visual_cropper).pack(side=tk.LEFT)
 
-        crop_row = ttk.Frame(web_clock_frame)
-        crop_row.pack(fill=tk.X, pady=(0, 5))
+        crop_grid = ttk.Frame(bg_frame)
+        crop_grid.pack(fill=tk.X)
+        crop_grid.columnconfigure(1, weight=1)
+        crop_grid.columnconfigure(4, weight=1)
+        crop_grid.columnconfigure(7, weight=1)
 
-        ttk.Label(crop_row, text="水平(X)：").pack(side=tk.LEFT)
+        ttk.Label(crop_grid, text="水平位置(X)：").grid(row=0, column=0, sticky=tk.W)
         self.web_posx_var = tk.IntVar(value=50)
-        self.web_posx_lbl = ttk.Label(crop_row, text="50%", width=4)
+        self.web_posx_lbl = ttk.Label(crop_grid, text="50%", width=5)
         ttk.Scale(
-            crop_row,
+            crop_grid,
             from_=0,
             to=100,
             orient=tk.HORIZONTAL,
             variable=self.web_posx_var,
-            length=115,
             command=lambda v: self.web_posx_lbl.config(text=f"{int(float(v))}%"),
-        ).pack(side=tk.LEFT, padx=3)
-        self.web_posx_lbl.pack(side=tk.LEFT, padx=(0, 12))
+        ).grid(row=0, column=1, sticky=tk.EW, padx=4)
+        self.web_posx_lbl.grid(row=0, column=2, padx=(0, 14))
 
-        ttk.Label(crop_row, text="垂直(Y)：").pack(side=tk.LEFT)
+        ttk.Label(crop_grid, text="垂直裁切(Y)：").grid(row=0, column=3, sticky=tk.W)
         self.web_posy_var = tk.IntVar(value=50)
-        self.web_posy_lbl = ttk.Label(crop_row, text="50%", width=4)
+        self.web_posy_lbl = ttk.Label(crop_grid, text="50%", width=5)
         ttk.Scale(
-            crop_row,
+            crop_grid,
             from_=0,
             to=100,
             orient=tk.HORIZONTAL,
             variable=self.web_posy_var,
-            length=115,
             command=lambda v: self.web_posy_lbl.config(text=f"{int(float(v))}%"),
-        ).pack(side=tk.LEFT, padx=3)
-        self.web_posy_lbl.pack(side=tk.LEFT, padx=(0, 12))
+        ).grid(row=0, column=4, sticky=tk.EW, padx=4)
+        self.web_posy_lbl.grid(row=0, column=5, padx=(0, 14))
 
-        ttk.Label(crop_row, text="縮放：").pack(side=tk.LEFT)
+        ttk.Label(crop_grid, text="畫面縮放：").grid(row=0, column=6, sticky=tk.W)
         self.web_zoom_var = tk.IntVar(value=100)
-        self.web_zoom_lbl = ttk.Label(crop_row, text="100%", width=5)
+        self.web_zoom_lbl = ttk.Label(crop_grid, text="100%", width=5)
         ttk.Scale(
-            crop_row,
+            crop_grid,
             from_=100,
             to=250,
             orient=tk.HORIZONTAL,
             variable=self.web_zoom_var,
-            length=115,
             command=lambda v: self.web_zoom_lbl.config(text=f"{int(float(v))}%"),
-        ).pack(side=tk.LEFT, padx=3)
-        self.web_zoom_lbl.pack(side=tk.LEFT)
+        ).grid(row=0, column=7, sticky=tk.EW, padx=4)
+        self.web_zoom_lbl.grid(row=0, column=8)
 
-        font_row = ttk.Frame(web_clock_frame)
-        font_row.pack(fill=tk.X, pady=(0, 5))
+        # 2. 卡片透明度、背景暗化與版面配置
+        layout_frame = ttk.LabelFrame(parent, text=" 2. 卡片透明度、背景暗化與時鐘版面配置 ", padding=10)
+        layout_frame.pack(fill=tk.X, pady=(0, 10))
+        layout_frame.columnconfigure(1, weight=1)
+        layout_frame.columnconfigure(5, weight=1)
 
-        ttk.Label(font_row, text="時鐘字形：").pack(side=tk.LEFT)
-        self.web_font_var = tk.StringVar(value="現代無襯線 (SF Pro)")
-        ttk.Combobox(
-            font_row,
-            textvariable=self.web_font_var,
-            values=list(CLOCK_FONT_OPTIONS.keys()),
-            width=22,
-            state="readonly",
-        ).pack(side=tk.LEFT, padx=(4, 12))
-
-        ttk.Label(font_row, text="看板風格預設：").pack(side=tk.LEFT)
-        self.hud_preset_var = tk.StringVar(value="深海極光 (預設冰藍)")
-        self.hud_preset_cb = ttk.Combobox(
-            font_row,
-            textvariable=self.hud_preset_var,
-            values=list(self._get_all_hud_presets().keys()),
-            width=26,
-            state="readonly",
-        )
-        self.hud_preset_cb.pack(side=tk.LEFT, padx=4)
-        self.hud_preset_cb.bind("<<ComboboxSelected>>", self._on_hud_preset_selected)
-
-        ttk.Button(font_row, text="➕ 另存風格", command=self.save_custom_hud_preset).pack(side=tk.LEFT, padx=(4, 2))
-        ttk.Button(font_row, text="🗑️", width=3, command=self.delete_custom_hud_preset).pack(side=tk.LEFT)
-
-        # 獨立配色第 1 列：主時鐘色、秒數/星期色、天氣/強調色、卡片底色
-        c_row1 = ttk.Frame(web_clock_frame)
-        c_row1.pack(fill=tk.X, pady=(0, 5))
-
-        ttk.Label(c_row1, text="主時鐘：").pack(side=tk.LEFT)
-        self.web_clock_color_var = tk.StringVar(value="#FFFFFF")
-        ttk.Entry(c_row1, textvariable=self.web_clock_color_var, width=8).pack(side=tk.LEFT, padx=2)
-        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_clock_color_var)).pack(side=tk.LEFT, padx=(0, 8))
-
-        ttk.Label(c_row1, text="秒數/星期：").pack(side=tk.LEFT)
-        self.web_sec_color_var = tk.StringVar(value="#38BDF8")
-        ttk.Entry(c_row1, textvariable=self.web_sec_color_var, width=8).pack(side=tk.LEFT, padx=2)
-        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_sec_color_var)).pack(side=tk.LEFT, padx=(0, 8))
-
-        ttk.Label(c_row1, text="天氣溫度：").pack(side=tk.LEFT)
-        self.web_accent_var = tk.StringVar(value="#38BDF8")
-        ttk.Entry(c_row1, textvariable=self.web_accent_var, width=8).pack(side=tk.LEFT, padx=2)
-        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_accent_var)).pack(side=tk.LEFT, padx=(0, 8))
-
-        ttk.Label(c_row1, text="卡片底色：").pack(side=tk.LEFT)
-        self.web_card_bg_var = tk.StringVar(value="#0A0E16")
-        ttk.Entry(c_row1, textvariable=self.web_card_bg_var, width=8).pack(side=tk.LEFT, padx=2)
-        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_card_bg_var)).pack(side=tk.LEFT)
-
-        # 獨立配色第 2 列：CPU、GPU、RAM 三條獨立色彩
-        c_row2 = ttk.Frame(web_clock_frame)
-        c_row2.pack(fill=tk.X, pady=(0, 5))
-
-        ttk.Label(c_row2, text="CPU 條色：").pack(side=tk.LEFT)
-        self.web_cpu_color_var = tk.StringVar(value="#38BDF8")
-        ttk.Entry(c_row2, textvariable=self.web_cpu_color_var, width=8).pack(side=tk.LEFT, padx=2)
-        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_cpu_color_var)).pack(side=tk.LEFT, padx=(0, 14))
-
-        ttk.Label(c_row2, text="GPU 條色：").pack(side=tk.LEFT)
-        self.web_gpu_color_var = tk.StringVar(value="#E879F9")
-        ttk.Entry(c_row2, textvariable=self.web_gpu_color_var, width=8).pack(side=tk.LEFT, padx=2)
-        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_gpu_color_var)).pack(side=tk.LEFT, padx=(0, 14))
-
-        ttk.Label(c_row2, text="記憶體 RAM 條色：").pack(side=tk.LEFT)
-        self.web_mem_color_var = tk.StringVar(value="#34D399")
-        ttk.Entry(c_row2, textvariable=self.web_mem_color_var, width=8).pack(side=tk.LEFT, padx=2)
-        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_mem_color_var)).pack(side=tk.LEFT)
-
-        # 第 3 列：卡片透明度（滑桿+數字框）、背景暗化（滑桿+數字框）與時鐘位置
-        c_row3 = ttk.Frame(web_clock_frame)
-        c_row3.pack(fill=tk.X, pady=(0, 6))
-
-        ttk.Label(c_row3, text="卡片透明度：").pack(side=tk.LEFT)
+        ttk.Label(layout_frame, text="卡片透明度：").grid(row=0, column=0, sticky=tk.W, pady=4)
         self.web_card_trans_var = tk.IntVar(value=54)
         self.web_card_trans_entry_var = tk.StringVar(value="54")
         ttk.Scale(
-            c_row3,
+            layout_frame,
             from_=0,
             to=100,
             orient=tk.HORIZONTAL,
             variable=self.web_card_trans_var,
-            length=95,
             command=self._on_trans_slider_changed,
-        ).pack(side=tk.LEFT, padx=3)
-        trans_entry = ttk.Entry(c_row3, textvariable=self.web_card_trans_entry_var, width=4, justify=tk.CENTER)
-        trans_entry.pack(side=tk.LEFT, padx=2)
+        ).grid(row=0, column=1, sticky=tk.EW, padx=6, pady=4)
+        trans_entry = ttk.Entry(layout_frame, textvariable=self.web_card_trans_entry_var, width=5, justify=tk.CENTER)
+        trans_entry.grid(row=0, column=2, pady=4)
         trans_entry.bind("<Return>", self._on_trans_entry_commit)
         trans_entry.bind("<FocusOut>", self._on_trans_entry_commit)
-        ttk.Label(c_row3, text="%").pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(layout_frame, text="%").grid(row=0, column=3, padx=(2, 20), pady=4)
 
-        ttk.Label(c_row3, text="背景暗化：").pack(side=tk.LEFT)
+        ttk.Label(layout_frame, text="背景暗化：").grid(row=0, column=4, sticky=tk.W, pady=4)
         self.web_dim_var = tk.IntVar(value=35)
         self.web_dim_entry_var = tk.StringVar(value="35")
         ttk.Scale(
-            c_row3,
+            layout_frame,
             from_=0,
             to=95,
             orient=tk.HORIZONTAL,
             variable=self.web_dim_var,
-            length=95,
             command=self._on_dim_slider_changed,
-        ).pack(side=tk.LEFT, padx=3)
-        dim_entry = ttk.Entry(c_row3, textvariable=self.web_dim_entry_var, width=4, justify=tk.CENTER)
-        dim_entry.pack(side=tk.LEFT, padx=2)
+        ).grid(row=0, column=5, sticky=tk.EW, padx=6, pady=4)
+        dim_entry = ttk.Entry(layout_frame, textvariable=self.web_dim_entry_var, width=5, justify=tk.CENTER)
+        dim_entry.grid(row=0, column=6, pady=4)
         dim_entry.bind("<Return>", self._on_dim_entry_commit)
         dim_entry.bind("<FocusOut>", self._on_dim_entry_commit)
-        ttk.Label(c_row3, text="%").pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(layout_frame, text="%").grid(row=0, column=7, padx=(2, 0), pady=4)
 
-        ttk.Label(c_row3, text="時鐘位置：").pack(side=tk.LEFT)
+        row_pos = ttk.Frame(layout_frame)
+        row_pos.grid(row=1, column=0, columnspan=8, sticky=tk.EW, pady=(8, 0))
+
+        ttk.Label(row_pos, text="時鐘字形：").pack(side=tk.LEFT)
+        self.web_font_var = tk.StringVar(value="現代無襯線 (SF Pro)")
+        ttk.Combobox(
+            row_pos,
+            textvariable=self.web_font_var,
+            values=list(CLOCK_FONT_OPTIONS.keys()),
+            width=24,
+            state="readonly",
+        ).pack(side=tk.LEFT, padx=(4, 20))
+
+        ttk.Label(row_pos, text="時鐘位置：").pack(side=tk.LEFT)
         self.web_align_var = tk.StringVar(value="right")
-        ttk.Combobox(c_row3, textvariable=self.web_align_var, values=["right", "center", "left"], width=7, state="readonly").pack(side=tk.LEFT, padx=3)
+        ttk.Combobox(
+            row_pos,
+            textvariable=self.web_align_var,
+            values=["right", "center", "left"],
+            width=8,
+            state="readonly",
+        ).pack(side=tk.LEFT, padx=(4, 8))
+        ttk.Label(row_pos, text="(center 自動將監控拆分成時鐘左右兩側)", foreground="#666666").pack(side=tk.LEFT)
 
-        # 第 4 列：多階段峰值變色設定區
-        peak_box = ttk.LabelFrame(web_clock_frame, text=" 峰值變色階段設定 (CPU / GPU / RAM 超過設定閥值時自動變色) ", padding=6)
-        peak_box.pack(fill=tk.X, pady=(0, 6))
+        # 底部操作列
+        action_bar = ttk.Frame(parent)
+        action_bar.pack(fill=tk.X, pady=(4, 0))
+        self.web_startup_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(action_bar, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
+        ttk.Button(action_bar, text="🖼️ 立即套用動態背景與版面設定", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+
+    def _build_hud_colors_tab(self, parent: ttk.Frame):
+        # 1. 看板風格預設管理
+        preset_frame = ttk.LabelFrame(parent, text=" 1. 看板多色風格預設管理 ", padding=10)
+        preset_frame.pack(fill=tk.X, pady=(0, 10))
+
+        ttk.Label(preset_frame, text="選擇風格預設：").pack(side=tk.LEFT)
+        self.hud_preset_var = tk.StringVar(value="深海極光 (預設冰藍)")
+        self.hud_preset_cb = ttk.Combobox(
+            preset_frame,
+            textvariable=self.hud_preset_var,
+            values=list(self._get_all_hud_presets().keys()),
+            width=32,
+            state="readonly",
+        )
+        self.hud_preset_cb.pack(side=tk.LEFT, padx=6)
+        self.hud_preset_cb.bind("<<ComboboxSelected>>", self._on_hud_preset_selected)
+
+        ttk.Button(preset_frame, text="➕ 另存為新風格", command=self.save_custom_hud_preset).pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Button(preset_frame, text="🗑️ 刪除自訂", command=self.delete_custom_hud_preset).pack(side=tk.LEFT)
+
+        # 2. 兩欄式獨立顏色矩陣（絕不水平溢出）
+        colors_frame = ttk.LabelFrame(parent, text=" 2. 各區塊獨立顏色設定 (點擊左側色塊或「選色」開啟調色盤) ", padding=10)
+        colors_frame.pack(fill=tk.X, pady=(0, 10))
+        colors_frame.columnconfigure(1, weight=1)
+        colors_frame.columnconfigure(3, weight=1)
+
+        self.web_clock_color_var = tk.StringVar(value="#FFFFFF")
+        self.web_sec_color_var = tk.StringVar(value="#38BDF8")
+        self.web_accent_var = tk.StringVar(value="#38BDF8")
+        self.web_card_bg_var = tk.StringVar(value="#0A0E16")
+        self.web_cpu_color_var = tk.StringVar(value="#38BDF8")
+        self.web_gpu_color_var = tk.StringVar(value="#E879F9")
+        self.web_mem_color_var = tk.StringVar(value="#34D399")
+
+        color_items = [
+            ("主時鐘數字色：", self.web_clock_color_var, "CPU 負載條色：", self.web_cpu_color_var),
+            ("秒數 / 星期標籤：", self.web_sec_color_var, "GPU 負載條色：", self.web_gpu_color_var),
+            ("天氣溫度文字色：", self.web_accent_var, "記憶體 RAM 條色：", self.web_mem_color_var),
+            ("毛玻璃卡片底色：", self.web_card_bg_var, None, None),
+        ]
+
+        for r_idx, (lbl1, var1, lbl2, var2) in enumerate(color_items):
+            ttk.Label(colors_frame, text=lbl1).grid(row=r_idx, column=0, sticky=tk.W, pady=4, padx=(0, 6))
+            self._create_color_picker_widget(colors_frame, var1).grid(row=r_idx, column=1, sticky=tk.W, pady=4, padx=(0, 20))
+            if lbl2 and var2:
+                ttk.Label(colors_frame, text=lbl2).grid(row=r_idx, column=2, sticky=tk.W, pady=4, padx=(0, 6))
+                self._create_color_picker_widget(colors_frame, var2).grid(row=r_idx, column=3, sticky=tk.W, pady=4)
+
+        # 3. 峰值變色多階段設定
+        peak_box = ttk.LabelFrame(parent, text=" 3. 峰值變色階段設定 (CPU / GPU / RAM 負載超過閥值時自動變色) ", padding=10)
+        peak_box.pack(fill=tk.X, pady=(0, 10))
 
         peak_top = ttk.Frame(peak_box)
-        peak_top.pack(fill=tk.X, pady=(0, 4))
+        peak_top.pack(fill=tk.X, pady=(0, 6))
 
         self.peak_enabled_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(peak_top, text="啟用峰值變色", variable=self.peak_enabled_var).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Checkbutton(peak_top, text="啟用峰值變色", variable=self.peak_enabled_var).pack(side=tk.LEFT, padx=(0, 14))
 
         ttk.Label(peak_top, text="閥值(%)：").pack(side=tk.LEFT)
         self.peak_th_entry_var = tk.StringVar(value="75")
-        ttk.Entry(peak_top, textvariable=self.peak_th_entry_var, width=5, justify=tk.CENTER).pack(side=tk.LEFT, padx=3)
+        ttk.Entry(peak_top, textvariable=self.peak_th_entry_var, width=5, justify=tk.CENTER).pack(side=tk.LEFT, padx=(3, 10))
 
-        ttk.Label(peak_top, text="變色碼：").pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Label(peak_top, text="變色：").pack(side=tk.LEFT)
         self.peak_col_entry_var = tk.StringVar(value="#F97316")
-        ttk.Entry(peak_top, textvariable=self.peak_col_entry_var, width=8).pack(side=tk.LEFT, padx=3)
-        ttk.Button(peak_top, text="選色", width=5, command=lambda: self._pick_color(self.peak_col_entry_var)).pack(side=tk.LEFT, padx=(0, 8))
+        self._create_color_picker_widget(peak_top, self.peak_col_entry_var).pack(side=tk.LEFT, padx=(2, 10))
 
-        ttk.Button(peak_top, text="+ 新增/更新階段", command=self.add_or_update_peak_stage).pack(side=tk.LEFT, padx=2)
-        ttk.Button(peak_top, text="- 刪除選取", command=self.remove_selected_peak_stage).pack(side=tk.LEFT, padx=2)
-        ttk.Button(peak_top, text="重設預設", command=self.reset_peak_stages).pack(side=tk.RIGHT)
+        peak_btns = ttk.Frame(peak_box)
+        peak_btns.pack(fill=tk.X, pady=(0, 6))
+        ttk.Button(peak_btns, text="➕ 新增 / 更新此階段", command=self.add_or_update_peak_stage).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(peak_btns, text="➖ 刪除選取階段", command=self.remove_selected_peak_stage).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(peak_btns, text="🔄 重設預設階段", command=self.reset_peak_stages).pack(side=tk.RIGHT)
 
         self.peak_listbox = tk.Listbox(peak_box, height=3, font=("Menlo", 11))
         self.peak_listbox.pack(fill=tk.X)
         self.peak_listbox.bind("<<ListboxSelect>>", self._on_peak_list_selected)
         self._refresh_peak_listbox()
 
-        btn_row = ttk.Frame(web_clock_frame)
-        btn_row.pack(fill=tk.X)
-        self.web_startup_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
-        ttk.Button(btn_row, text="🖼️ 立即套用動態背景、透明度與峰值配色", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+        # 底部套用按鈕
+        apply_bar = ttk.Frame(parent)
+        apply_bar.pack(fill=tk.X)
+        ttk.Button(apply_bar, text="🎨 立即套用配色與峰值設定至動態背景", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
-        # 區塊 2：內建儀表板與時鐘純色主題
-        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (支援新增自訂命名配色組合) ", padding=8)
-        color_frame.pack(fill=tk.BOTH, expand=True)
+    def _build_solid_theme_tab(self, parent: ttk.Frame):
+        color_frame = ttk.LabelFrame(parent, text=" 內建儀表板與時鐘純色主題 (僅套用於原生 dashboard / clock 模式) ", padding=12)
+        color_frame.pack(fill=tk.X)
 
         target_row = ttk.Frame(color_frame)
-        target_row.pack(fill=tk.X, pady=(0, 4))
+        target_row.pack(fill=tk.X, pady=(0, 10))
         ttk.Label(target_row, text="套用對象：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
         self.theme_apply_dash = tk.BooleanVar(value=True)
         self.theme_apply_clock = tk.BooleanVar(value=True)
-        ttk.Checkbutton(target_row, text="📊 系統監控儀表板 (Dashboard)", variable=self.theme_apply_dash).pack(side=tk.LEFT, padx=(8, 15))
+        ttk.Checkbutton(target_row, text="📊 系統監控儀表板 (Dashboard)", variable=self.theme_apply_dash).pack(side=tk.LEFT, padx=(10, 18))
         ttk.Checkbutton(target_row, text="🕒 內建時鐘 (Clock)", variable=self.theme_apply_clock).pack(side=tk.LEFT)
 
         preset_row = ttk.Frame(color_frame)
-        preset_row.pack(fill=tk.X, pady=(0, 4))
+        preset_row.pack(fill=tk.X, pady=(0, 12))
         ttk.Label(preset_row, text="配色預設：").pack(side=tk.LEFT)
         self.preset_var = tk.StringVar(value="經典純黑 (Classic Black)")
         self.theme_preset_cb = ttk.Combobox(
             preset_row,
             textvariable=self.preset_var,
             values=list(self._get_all_theme_presets().keys()),
-            width=28,
+            width=30,
             state="readonly",
         )
         self.theme_preset_cb.pack(side=tk.LEFT, padx=6)
@@ -928,16 +1022,14 @@ class SSPControllerApp:
         ttk.Button(preset_row, text="🗑️ 刪除自訂", command=self.delete_custom_theme_preset).pack(side=tk.LEFT)
 
         hex_row = ttk.Frame(color_frame)
-        hex_row.pack(fill=tk.X, pady=(0, 4))
+        hex_row.pack(fill=tk.X, pady=(0, 14))
         ttk.Label(hex_row, text="背景色碼：").pack(side=tk.LEFT)
         self.bg_color_var = tk.StringVar(value="#000000")
-        ttk.Entry(hex_row, textvariable=self.bg_color_var, width=10).pack(side=tk.LEFT, padx=4)
-        ttk.Button(hex_row, text="挑選顏色", command=lambda: self._pick_color(self.bg_color_var)).pack(side=tk.LEFT, padx=(0, 20))
+        self._create_color_picker_widget(hex_row, self.bg_color_var).pack(side=tk.LEFT, padx=(4, 24))
 
         ttk.Label(hex_row, text="強調色碼：").pack(side=tk.LEFT)
         self.accent_color_var = tk.StringVar(value="#00D4FF")
-        ttk.Entry(hex_row, textvariable=self.accent_color_var, width=10).pack(side=tk.LEFT, padx=4)
-        ttk.Button(hex_row, text="挑選顏色", command=lambda: self._pick_color(self.accent_color_var)).pack(side=tk.LEFT)
+        self._create_color_picker_widget(hex_row, self.accent_color_var).pack(side=tk.LEFT, padx=4)
 
         color_btn_row = ttk.Frame(color_frame)
         color_btn_row.pack(fill=tk.X)
@@ -953,12 +1045,12 @@ class SSPControllerApp:
             rot_frame,
             text="提示：建議將圖片與 MP4 影片放在 ~/Pictures 或 ~/Movies，避免放在桌面或下載項目導致背景服務無權讀取。",
             foreground="#555555",
-        ).pack(anchor=tk.W, pady=(0, 6))
+        ).pack(anchor=tk.W, pady=(0, 8))
 
         list_box_frame = ttk.Frame(rot_frame)
-        list_box_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        list_box_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
 
-        self.playlist_listbox = tk.Listbox(list_box_frame, height=10, font=("Menlo", 11))
+        self.playlist_listbox = tk.Listbox(list_box_frame, height=11, font=("Menlo", 11))
         self.playlist_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         scrollbar = ttk.Scrollbar(list_box_frame, orient=tk.VERTICAL, command=self.playlist_listbox.yview)
@@ -990,7 +1082,7 @@ class SSPControllerApp:
 
         ttk.Label(sched_frame, text="自動關屏時間 (HH:MM)：").grid(row=1, column=0, sticky=tk.W, pady=4)
         self.off_time_var = tk.StringVar(value="00:30")
-        ttk.Entry(sched_frame, textvariable=self.off_time_var, width=8).grid(row=1, column=1, sticky=tk.W, padx=(4, 20), pady=4)
+        ttk.Entry(sched_frame, textvariable=self.off_time_var, width=8).grid(row=1, column=1, sticky=tk.W, padx=(4, 24), pady=4)
 
         ttk.Label(sched_frame, text="自動開屏時間 (HH:MM)：").grid(row=1, column=2, sticky=tk.W, pady=4)
         self.on_time_var = tk.StringVar(value="08:30")
@@ -1004,7 +1096,7 @@ class SSPControllerApp:
             values=["dashboard", "clock", "web", "rotation", "on"],
             width=12,
             state="readonly",
-        ).grid(row=2, column=1, sticky=tk.W, padx=(4, 20), pady=4)
+        ).grid(row=2, column=1, sticky=tk.W, padx=(4, 24), pady=4)
 
         ttk.Label(sched_frame, text="開屏背光亮度 (%)：").grid(row=2, column=2, sticky=tk.W, pady=4)
         self.sched_brightness_var = tk.StringVar(value="80")
@@ -1018,7 +1110,7 @@ class SSPControllerApp:
         ttk.Button(sched_btns, text="📋 查看排程狀態", command=self.show_schedule_status).pack(side=tk.RIGHT)
 
         sleep_frame = ttk.LabelFrame(parent, text=" Mac 睡眠與鎖定畫面同步 (sleepwatcher) ", padding=10)
-        sleep_frame.pack(fill=tk.BOTH, expand=True)
+        sleep_frame.pack(fill=tk.X)
 
         status_row = ttk.Frame(sleep_frame)
         status_row.pack(fill=tk.X, pady=(0, 6))
@@ -1126,8 +1218,8 @@ class SSPControllerApp:
         ttk.Button(wb_btns, text="🔄 歸零重設 (標準 6500K)", command=self.reset_wb_calibration).pack(side=tk.LEFT)
         ttk.Button(wb_btns, text="🎨 立即套用至動態背景網頁", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
-        bake_frame = ttk.LabelFrame(parent, text=" 2. 離線圖片 / MP4 色彩校準輸出 (供「即時媒體投放」與「輪播清單」使用) ", padding=10)
-        bake_frame.pack(fill=tk.BOTH, expand=True)
+        bake_frame = ttk.LabelFrame(parent, text=" 2. 離線圖片 / MP4 色彩校準輸出 (供「即時控制」與「自動輪播」使用) ", padding=10)
+        bake_frame.pack(fill=tk.X)
 
         ttk.Label(
             bake_frame,
@@ -1484,6 +1576,8 @@ class SSPControllerApp:
 
     def _pick_color(self, target_var: tk.StringVar):
         initial = target_var.get().strip() or "#000000"
+        if not re.match(r"^#[0-9a-fA-F]{6}$", initial):
+            initial = "#000000"
         chosen = colorchooser.askcolor(color=initial, title="選擇顏色")
         if chosen and chosen[1]:
             target_var.set(chosen[1].upper())
@@ -1580,7 +1674,7 @@ class SSPControllerApp:
 
                 ok, out = run_ssp_cmd(["web", full_url], timeout=15)
                 if ok:
-                    self.set_log(f"成功：已套用動態背景 (透明度:{card_trans_val}% 暗化:{dim_pct}% 峰值階段:{len(self.peak_stages) if self.peak_enabled_var.get() else 0})")
+                    self.set_log(f"成功：已套用動態背景 (位置:{align_val} 透明度:{card_trans_val}% 暗化:{dim_pct}%)")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
