@@ -106,6 +106,41 @@ done
 """
 
 
+
+def ask_custom_name(title: str, prompt: str, parent: tk.Misc | None = None) -> str | None:
+    dlg = tk.Toplevel(parent)
+    dlg.title(title)
+    dlg.resizable(False, False)
+    result: list[str | None] = [None]
+    wrap = ttk.Frame(dlg, padding=14)
+    wrap.pack(fill=tk.BOTH, expand=True)
+    ttk.Label(wrap, text=prompt).pack(anchor=tk.W, pady=(0, 8))
+    var = tk.StringVar()
+    entry = ttk.Entry(wrap, textvariable=var, width=32)
+    entry.pack(fill=tk.X, pady=(0, 10))
+    def on_ok(_event=None):
+        result[0] = var.get()
+        dlg.destroy()
+    def on_cancel(_event=None):
+        dlg.destroy()
+    btns = ttk.Frame(wrap)
+    btns.pack(fill=tk.X)
+    ttk.Button(btns, text="取消", command=on_cancel).pack(side=tk.RIGHT, padx=(6, 0))
+    ttk.Button(btns, text="確定儲存", command=on_ok).pack(side=tk.RIGHT)
+    dlg.bind("<Return>", on_ok)
+    dlg.bind("<Escape>", on_cancel)
+    if parent is not None:
+        dlg.transient(parent)
+    dlg.update_idletasks()
+    if parent is not None:
+        x = parent.winfo_rootx() + (parent.winfo_width() - dlg.winfo_width()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - dlg.winfo_height()) // 2
+        dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+    dlg.grab_set()
+    entry.focus_set()
+    dlg.wait_window()
+    return result[0]
+
 def run_cmd(cmd: list[str], timeout: int = 12) -> tuple[bool, str]:
     try:
         proc = subprocess.run(cmd, env=ENV, capture_output=True, text=True, timeout=timeout)
@@ -873,7 +908,7 @@ class SSPControllerApp:
             messagebox.showwarning("格式錯誤", "儲存前請確認背景色碼與強調色碼均為合法的 #RRGGBB 格式。")
             return
 
-        name = simpledialog.askstring("另存為新配色預設", "請為這組新配色命名（將新增至下拉選單，不會覆蓋內建預設）：", parent=self.root)
+        name = ask_custom_name("另存為新配色預設", "請為這組新配色命名（將新增至下拉選單，不會覆蓋內建預設）：", parent=self.root)
         if not name or not name.strip():
             return
         clean_name = name.strip()
@@ -905,7 +940,7 @@ class SSPControllerApp:
             self.set_log(f"已刪除自訂配色「{clean_name}」")
 
     def save_custom_wb_preset(self):
-        name = simpledialog.askstring("另存為新色溫預設", "請為這組新色溫命名（將新增至下拉選單，不會覆蓋內建預設）：", parent=self.root)
+        name = ask_custom_name("另存為新色溫預設", "請為這組新色溫命名（將新增至下拉選單，不會覆蓋內建預設）：", parent=self.root)
         if not name or not name.strip():
             return
         clean_name = name.strip()
