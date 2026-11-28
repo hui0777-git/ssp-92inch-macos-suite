@@ -40,51 +40,76 @@ CLOCK_FONT_OPTIONS = {
 }
 CLOCK_FONT_REV = {v: k for k, v in CLOCK_FONT_OPTIONS.items()}
 
+DEFAULT_PEAK_STAGES = [
+    {"threshold": 65, "color": "#F59E0B"},
+    {"threshold": 85, "color": "#EF4444"},
+]
+
 BUILTIN_HUD_PRESETS = {
     "深海極光 (預設冰藍)": {
         "font": "sf",
         "clock_color": "#FFFFFF",
         "sec_color": "#38BDF8",
         "accent": "#38BDF8",
+        "cpu_color": "#38BDF8",
         "gpu_color": "#E879F9",
+        "mem_color": "#34D399",
         "card_bg": "#0A0E16",
         "card_trans": 54,
+        "peak_enabled": True,
+        "peaks": [{"threshold": 65, "color": "#F59E0B"}, {"threshold": 85, "color": "#EF4444"}],
     },
     "暖象牙白抗藍光 (護眼暖調)": {
         "font": "rounded",
         "clock_color": "#FFF6E9",
         "sec_color": "#FFCC80",
         "accent": "#FFB74D",
+        "cpu_color": "#FFB74D",
         "gpu_color": "#FF8A65",
+        "mem_color": "#A5D6A7",
         "card_bg": "#1A130D",
         "card_trans": 48,
+        "peak_enabled": True,
+        "peaks": [{"threshold": 70, "color": "#FF9800"}, {"threshold": 88, "color": "#FF5252"}],
     },
     "賽博龐克霓虹 (Cyberpunk)": {
         "font": "mono",
         "clock_color": "#00F5D4",
         "sec_color": "#FF2A85",
         "accent": "#00F5D4",
-        "gpu_color": "#FEE440",
+        "cpu_color": "#00F5D4",
+        "gpu_color": "#FF2A85",
+        "mem_color": "#FEE440",
         "card_bg": "#120624",
         "card_trans": 45,
+        "peak_enabled": True,
+        "peaks": [{"threshold": 75, "color": "#FF9E00"}, {"threshold": 90, "color": "#FF0055"}],
     },
     "極簡全透明懸浮 (Transparent HUD)": {
         "font": "futura",
         "clock_color": "#FFFFFF",
         "sec_color": "#38BDF8",
         "accent": "#38BDF8",
+        "cpu_color": "#38BDF8",
         "gpu_color": "#E879F9",
+        "mem_color": "#34D399",
         "card_bg": "#000000",
         "card_trans": 100,
+        "peak_enabled": True,
+        "peaks": [{"threshold": 65, "color": "#F59E0B"}, {"threshold": 85, "color": "#EF4444"}],
     },
     "森林翡翠金 (Emerald Gold)": {
         "font": "serif",
         "clock_color": "#FEF3C7",
         "sec_color": "#34D399",
         "accent": "#10B981",
+        "cpu_color": "#34D399",
         "gpu_color": "#FBBF24",
+        "mem_color": "#6EE7B7",
         "card_bg": "#061A14",
         "card_trans": 50,
+        "peak_enabled": True,
+        "peaks": [{"threshold": 70, "color": "#F59E0B"}, {"threshold": 88, "color": "#EF4444"}],
     },
 }
 
@@ -200,6 +225,37 @@ def ask_custom_name(title: str, prompt: str, parent: tk.Misc | None = None) -> s
     entry.focus_set()
     dlg.wait_window()
     return result[0]
+
+
+def serialize_peaks(stages: list[dict]) -> str:
+    cleaned = []
+    for st in stages:
+        try:
+            th = max(1, min(100, int(st["threshold"])))
+            col = str(st["color"]).strip().upper()
+            if re.match(r"^#[0-9A-F]{6}$", col):
+                cleaned.append((th, col))
+        except Exception:
+            continue
+    cleaned.sort(key=lambda x: x[0])
+    return ",".join(f"{th}:{col}" for th, col in cleaned)
+
+
+def parse_peaks_string(raw: str) -> list[dict]:
+    stages = []
+    for part in raw.split(","):
+        if ":" not in part:
+            continue
+        th_s, col_s = part.split(":", 1)
+        try:
+            th = max(1, min(100, int(float(th_s.strip()))))
+            col = col_s.strip().upper()
+            if re.match(r"^#[0-9A-F]{6}$", col):
+                stages.append({"threshold": th, "color": col})
+        except ValueError:
+            continue
+    stages.sort(key=lambda x: x["threshold"])
+    return stages
 
 
 def run_cmd(cmd: list[str], timeout: int = 12) -> tuple[bool, str]:
@@ -471,10 +527,11 @@ class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("910x785")
-        self.root.minsize(870, 745)
+        self.root.geometry("930x840")
+        self.root.minsize(890, 790)
 
         self.playlist: list[dict] = []
+        self.peak_stages: list[dict] = [dict(x) for x in DEFAULT_PEAK_STAGES]
         self.custom_hud_presets: dict[str, dict] = {}
         self.custom_theme_presets: dict[str, dict] = {}
         self.custom_wb_presets: dict[str, dict] = {}
@@ -636,11 +693,11 @@ class SSPControllerApp:
         ttk.Button(disp_frame, text="套用硬體設定", command=self.save_display_settings).pack(side=tk.RIGHT)
 
     def _build_theme_tab(self, parent: ttk.Frame):
-        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 滿版圖片 / GIF / MP4 動態背景＋時鐘字形與獨立配色 ", padding=10)
-        web_clock_frame.pack(fill=tk.X, pady=(0, 10))
+        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 滿版圖片 / GIF / MP4 動態背景＋時鐘字形、三條獨立配色與峰值變色 ", padding=8)
+        web_clock_frame.pack(fill=tk.X, pady=(0, 8))
 
         img_row = ttk.Frame(web_clock_frame)
-        img_row.pack(fill=tk.X, pady=(0, 6))
+        img_row.pack(fill=tk.X, pady=(0, 5))
         ttk.Label(img_row, text="背景圖片/影片：").pack(side=tk.LEFT)
         self.web_bg_var = tk.StringVar(value=str(Path.home() / "Pictures/bg_test.jpg"))
         ttk.Entry(img_row, textvariable=self.web_bg_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
@@ -648,7 +705,7 @@ class SSPControllerApp:
         ttk.Button(img_row, text="✂️ 視覺化框選裁切", command=self.open_visual_cropper).pack(side=tk.LEFT)
 
         crop_row = ttk.Frame(web_clock_frame)
-        crop_row.pack(fill=tk.X, pady=(0, 6))
+        crop_row.pack(fill=tk.X, pady=(0, 5))
 
         ttk.Label(crop_row, text="水平(X)：").pack(side=tk.LEFT)
         self.web_posx_var = tk.IntVar(value=50)
@@ -693,7 +750,7 @@ class SSPControllerApp:
         self.web_zoom_lbl.pack(side=tk.LEFT)
 
         font_row = ttk.Frame(web_clock_frame)
-        font_row.pack(fill=tk.X, pady=(0, 6))
+        font_row.pack(fill=tk.X, pady=(0, 5))
 
         ttk.Label(font_row, text="時鐘字形：").pack(side=tk.LEFT)
         self.web_font_var = tk.StringVar(value="現代無襯線 (SF Pro)")
@@ -720,54 +777,70 @@ class SSPControllerApp:
         ttk.Button(font_row, text="➕ 另存風格", command=self.save_custom_hud_preset).pack(side=tk.LEFT, padx=(4, 2))
         ttk.Button(font_row, text="🗑️", width=3, command=self.delete_custom_hud_preset).pack(side=tk.LEFT)
 
+        # 獨立配色第 1 列：主時鐘色、秒數/星期色、天氣/強調色、卡片底色
         c_row1 = ttk.Frame(web_clock_frame)
-        c_row1.pack(fill=tk.X, pady=(0, 6))
+        c_row1.pack(fill=tk.X, pady=(0, 5))
 
-        ttk.Label(c_row1, text="主時鐘色：").pack(side=tk.LEFT)
+        ttk.Label(c_row1, text="主時鐘：").pack(side=tk.LEFT)
         self.web_clock_color_var = tk.StringVar(value="#FFFFFF")
-        ttk.Entry(c_row1, textvariable=self.web_clock_color_var, width=8).pack(side=tk.LEFT, padx=3)
-        ttk.Button(c_row1, text="選色", width=5, command=lambda: self._pick_color(self.web_clock_color_var)).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Entry(c_row1, textvariable=self.web_clock_color_var, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_clock_color_var)).pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(c_row1, text="秒數/星期色：").pack(side=tk.LEFT)
+        ttk.Label(c_row1, text="秒數/星期：").pack(side=tk.LEFT)
         self.web_sec_color_var = tk.StringVar(value="#38BDF8")
-        ttk.Entry(c_row1, textvariable=self.web_sec_color_var, width=8).pack(side=tk.LEFT, padx=3)
-        ttk.Button(c_row1, text="選色", width=5, command=lambda: self._pick_color(self.web_sec_color_var)).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Entry(c_row1, textvariable=self.web_sec_color_var, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_sec_color_var)).pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(c_row1, text="數據強調色：").pack(side=tk.LEFT)
+        ttk.Label(c_row1, text="天氣溫度：").pack(side=tk.LEFT)
         self.web_accent_var = tk.StringVar(value="#38BDF8")
-        ttk.Entry(c_row1, textvariable=self.web_accent_var, width=8).pack(side=tk.LEFT, padx=3)
-        ttk.Button(c_row1, text="選色", width=5, command=lambda: self._pick_color(self.web_accent_var)).pack(side=tk.LEFT)
+        ttk.Entry(c_row1, textvariable=self.web_accent_var, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_accent_var)).pack(side=tk.LEFT, padx=(0, 8))
 
+        ttk.Label(c_row1, text="卡片底色：").pack(side=tk.LEFT)
+        self.web_card_bg_var = tk.StringVar(value="#0A0E16")
+        ttk.Entry(c_row1, textvariable=self.web_card_bg_var, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(c_row1, text="色", width=3, command=lambda: self._pick_color(self.web_card_bg_var)).pack(side=tk.LEFT)
+
+        # 獨立配色第 2 列：CPU、GPU、RAM 三條獨立色彩
         c_row2 = ttk.Frame(web_clock_frame)
-        c_row2.pack(fill=tk.X, pady=(0, 6))
+        c_row2.pack(fill=tk.X, pady=(0, 5))
+
+        ttk.Label(c_row2, text="CPU 條色：").pack(side=tk.LEFT)
+        self.web_cpu_color_var = tk.StringVar(value="#38BDF8")
+        ttk.Entry(c_row2, textvariable=self.web_cpu_color_var, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_cpu_color_var)).pack(side=tk.LEFT, padx=(0, 14))
 
         ttk.Label(c_row2, text="GPU 條色：").pack(side=tk.LEFT)
         self.web_gpu_color_var = tk.StringVar(value="#E879F9")
-        ttk.Entry(c_row2, textvariable=self.web_gpu_color_var, width=8).pack(side=tk.LEFT, padx=3)
-        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_gpu_color_var)).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Entry(c_row2, textvariable=self.web_gpu_color_var, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_gpu_color_var)).pack(side=tk.LEFT, padx=(0, 14))
 
-        ttk.Label(c_row2, text="卡片底色：").pack(side=tk.LEFT)
-        self.web_card_bg_var = tk.StringVar(value="#0A0E16")
-        ttk.Entry(c_row2, textvariable=self.web_card_bg_var, width=8).pack(side=tk.LEFT, padx=3)
-        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_card_bg_var)).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(c_row2, text="記憶體 RAM 條色：").pack(side=tk.LEFT)
+        self.web_mem_color_var = tk.StringVar(value="#34D399")
+        ttk.Entry(c_row2, textvariable=self.web_mem_color_var, width=8).pack(side=tk.LEFT, padx=2)
+        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_mem_color_var)).pack(side=tk.LEFT)
 
-        ttk.Label(c_row2, text="卡片透明度：").pack(side=tk.LEFT)
+        # 第 3 列：卡片透明度（滑桿+數字框）、背景暗化（滑桿+數字框）與時鐘位置
+        c_row3 = ttk.Frame(web_clock_frame)
+        c_row3.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Label(c_row3, text="卡片透明度：").pack(side=tk.LEFT)
         self.web_card_trans_var = tk.IntVar(value=54)
-        self.web_card_trans_lbl = ttk.Label(c_row2, text="54%", width=5)
+        self.web_card_trans_entry_var = tk.StringVar(value="54")
         ttk.Scale(
-            c_row2,
+            c_row3,
             from_=0,
             to=100,
             orient=tk.HORIZONTAL,
             variable=self.web_card_trans_var,
-            length=110,
-            command=lambda v: self.web_card_trans_lbl.config(text=f"{int(float(v))}%"),
+            length=95,
+            command=self._on_trans_slider_changed,
         ).pack(side=tk.LEFT, padx=3)
-        self.web_card_trans_lbl.pack(side=tk.LEFT)
-
-        # 第 3 列：暗化百分比（滑桿 + 手動數字輸入）與時鐘位置
-        c_row3 = ttk.Frame(web_clock_frame)
-        c_row3.pack(fill=tk.X, pady=(0, 8))
+        trans_entry = ttk.Entry(c_row3, textvariable=self.web_card_trans_entry_var, width=4, justify=tk.CENTER)
+        trans_entry.pack(side=tk.LEFT, padx=2)
+        trans_entry.bind("<Return>", self._on_trans_entry_commit)
+        trans_entry.bind("<FocusOut>", self._on_trans_entry_commit)
+        ttk.Label(c_row3, text="%").pack(side=tk.LEFT, padx=(0, 12))
 
         ttk.Label(c_row3, text="背景暗化：").pack(side=tk.LEFT)
         self.web_dim_var = tk.IntVar(value=35)
@@ -778,31 +851,59 @@ class SSPControllerApp:
             to=95,
             orient=tk.HORIZONTAL,
             variable=self.web_dim_var,
-            length=130,
+            length=95,
             command=self._on_dim_slider_changed,
-        ).pack(side=tk.LEFT, padx=4)
+        ).pack(side=tk.LEFT, padx=3)
         dim_entry = ttk.Entry(c_row3, textvariable=self.web_dim_entry_var, width=4, justify=tk.CENTER)
-        dim_entry.pack(side=tk.LEFT, padx=(2, 2))
+        dim_entry.pack(side=tk.LEFT, padx=2)
         dim_entry.bind("<Return>", self._on_dim_entry_commit)
         dim_entry.bind("<FocusOut>", self._on_dim_entry_commit)
-        ttk.Label(c_row3, text="%").pack(side=tk.LEFT, padx=(0, 18))
+        ttk.Label(c_row3, text="%").pack(side=tk.LEFT, padx=(0, 12))
 
         ttk.Label(c_row3, text="時鐘位置：").pack(side=tk.LEFT)
         self.web_align_var = tk.StringVar(value="right")
-        ttk.Combobox(c_row3, textvariable=self.web_align_var, values=["right", "center", "left"], width=8, state="readonly").pack(side=tk.LEFT, padx=(4, 8))
-        ttk.Label(c_row3, text="(center 自動將監控拆分成時鐘左右兩側)", foreground="#666666").pack(side=tk.LEFT)
+        ttk.Combobox(c_row3, textvariable=self.web_align_var, values=["right", "center", "left"], width=7, state="readonly").pack(side=tk.LEFT, padx=3)
+
+        # 第 4 列：多階段峰值變色設定區
+        peak_box = ttk.LabelFrame(web_clock_frame, text=" 峰值變色階段設定 (CPU / GPU / RAM 超過設定閥值時自動變色) ", padding=6)
+        peak_box.pack(fill=tk.X, pady=(0, 6))
+
+        peak_top = ttk.Frame(peak_box)
+        peak_top.pack(fill=tk.X, pady=(0, 4))
+
+        self.peak_enabled_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(peak_top, text="啟用峰值變色", variable=self.peak_enabled_var).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(peak_top, text="閥值(%)：").pack(side=tk.LEFT)
+        self.peak_th_entry_var = tk.StringVar(value="75")
+        ttk.Entry(peak_top, textvariable=self.peak_th_entry_var, width=5, justify=tk.CENTER).pack(side=tk.LEFT, padx=3)
+
+        ttk.Label(peak_top, text="變色碼：").pack(side=tk.LEFT, padx=(6, 0))
+        self.peak_col_entry_var = tk.StringVar(value="#F97316")
+        ttk.Entry(peak_top, textvariable=self.peak_col_entry_var, width=8).pack(side=tk.LEFT, padx=3)
+        ttk.Button(peak_top, text="選色", width=5, command=lambda: self._pick_color(self.peak_col_entry_var)).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(peak_top, text="+ 新增/更新階段", command=self.add_or_update_peak_stage).pack(side=tk.LEFT, padx=2)
+        ttk.Button(peak_top, text="- 刪除選取", command=self.remove_selected_peak_stage).pack(side=tk.LEFT, padx=2)
+        ttk.Button(peak_top, text="重設預設", command=self.reset_peak_stages).pack(side=tk.RIGHT)
+
+        self.peak_listbox = tk.Listbox(peak_box, height=3, font=("Menlo", 11))
+        self.peak_listbox.pack(fill=tk.X)
+        self.peak_listbox.bind("<<ListboxSelect>>", self._on_peak_list_selected)
+        self._refresh_peak_listbox()
 
         btn_row = ttk.Frame(web_clock_frame)
         btn_row.pack(fill=tk.X)
         self.web_startup_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
-        ttk.Button(btn_row, text="🖼️ 立即套用動態背景、透明度與配色", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+        ttk.Button(btn_row, text="🖼️ 立即套用動態背景、透明度與峰值配色", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
-        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (支援新增自訂命名配色組合) ", padding=10)
+        # 區塊 2：內建儀表板與時鐘純色主題
+        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (支援新增自訂命名配色組合) ", padding=8)
         color_frame.pack(fill=tk.BOTH, expand=True)
 
         target_row = ttk.Frame(color_frame)
-        target_row.pack(fill=tk.X, pady=(0, 6))
+        target_row.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(target_row, text="套用對象：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
         self.theme_apply_dash = tk.BooleanVar(value=True)
         self.theme_apply_clock = tk.BooleanVar(value=True)
@@ -810,7 +911,7 @@ class SSPControllerApp:
         ttk.Checkbutton(target_row, text="🕒 內建時鐘 (Clock)", variable=self.theme_apply_clock).pack(side=tk.LEFT)
 
         preset_row = ttk.Frame(color_frame)
-        preset_row.pack(fill=tk.X, pady=(0, 6))
+        preset_row.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(preset_row, text="配色預設：").pack(side=tk.LEFT)
         self.preset_var = tk.StringVar(value="經典純黑 (Classic Black)")
         self.theme_preset_cb = ttk.Combobox(
@@ -827,7 +928,7 @@ class SSPControllerApp:
         ttk.Button(preset_row, text="🗑️ 刪除自訂", command=self.delete_custom_theme_preset).pack(side=tk.LEFT)
 
         hex_row = ttk.Frame(color_frame)
-        hex_row.pack(fill=tk.X, pady=(0, 6))
+        hex_row.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(hex_row, text="背景色碼：").pack(side=tk.LEFT)
         self.bg_color_var = tk.StringVar(value="#000000")
         ttk.Entry(hex_row, textvariable=self.bg_color_var, width=10).pack(side=tk.LEFT, padx=4)
@@ -1045,6 +1146,19 @@ class SSPControllerApp:
         bake_btns.pack(fill=tk.X)
         ttk.Button(bake_btns, text="🎞️ 輸出校色檔案至 ~/Pictures 並立即投放", command=self.bake_and_play_calibrated_media).pack(side=tk.RIGHT)
 
+    def _on_trans_slider_changed(self, val):
+        iv = int(round(float(val)))
+        self.web_card_trans_entry_var.set(str(iv))
+
+    def _on_trans_entry_commit(self, _event=None):
+        try:
+            iv = int(float(self.web_card_trans_entry_var.get().strip()))
+        except ValueError:
+            iv = int(self.web_card_trans_var.get())
+        iv = max(0, min(100, iv))
+        self.web_card_trans_var.set(iv)
+        self.web_card_trans_entry_var.set(str(iv))
+
     def _on_dim_slider_changed(self, val):
         iv = int(round(float(val)))
         self.web_dim_entry_var.set(str(iv))
@@ -1058,6 +1172,60 @@ class SSPControllerApp:
         self.web_dim_var.set(iv)
         self.web_dim_entry_var.set(str(iv))
 
+    def _refresh_peak_listbox(self):
+        self.peak_stages.sort(key=lambda x: x["threshold"])
+        self.peak_listbox.delete(0, tk.END)
+        for idx, st in enumerate(self.peak_stages, start=1):
+            self.peak_listbox.insert(tk.END, f"階段 {idx}：負載 >= {st['threshold']:>3d}%  →  變色為 {st['color']}")
+
+    def _on_peak_list_selected(self, _event=None):
+        sel = self.peak_listbox.curselection()
+        if not sel:
+            return
+        st = self.peak_stages[sel[0]]
+        self.peak_th_entry_var.set(str(st["threshold"]))
+        self.peak_col_entry_var.set(st["color"])
+
+    def add_or_update_peak_stage(self):
+        try:
+            th = int(float(self.peak_th_entry_var.get().strip()))
+        except ValueError:
+            messagebox.showwarning("格式錯誤", "閥值必須為 1 到 100 之間的整數。")
+            return
+        if th < 1 or th > 100:
+            messagebox.showwarning("數值範圍錯誤", "閥值必須介於 1% 到 100% 之間。")
+            return
+
+        col = self.peak_col_entry_var.get().strip().upper()
+        if not re.match(r"^#[0-9A-F]{6}$", col):
+            messagebox.showwarning("格式錯誤", "變色碼格式必須為 #RRGGBB（例如 #F97316）。")
+            return
+
+        replaced = False
+        for st in self.peak_stages:
+            if st["threshold"] == th:
+                st["color"] = col
+                replaced = True
+                break
+        if not replaced:
+            self.peak_stages.append({"threshold": th, "color": col})
+
+        self._refresh_peak_listbox()
+        self.set_log(f"{'已更新' if replaced else '已新增'}峰值變色階段：>= {th}% → {col}")
+
+    def remove_selected_peak_stage(self):
+        sel = self.peak_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("提示", "請先在列表中點選要刪除的峰值階段。")
+            return
+        for idx in reversed(sel):
+            del self.peak_stages[idx]
+        self._refresh_peak_listbox()
+
+    def reset_peak_stages(self):
+        self.peak_stages = [dict(x) for x in DEFAULT_PEAK_STAGES]
+        self._refresh_peak_listbox()
+
     def _on_hud_preset_selected(self, _event=None):
         p = self._get_all_hud_presets().get(self.hud_preset_var.get())
         if not p:
@@ -1068,25 +1236,35 @@ class SSPControllerApp:
         self.web_clock_color_var.set(p.get("clock_color", "#FFFFFF"))
         self.web_sec_color_var.set(p.get("sec_color", "#38BDF8"))
         self.web_accent_var.set(p.get("accent", "#38BDF8"))
+        self.web_cpu_color_var.set(p.get("cpu_color", p.get("accent", "#38BDF8")))
         self.web_gpu_color_var.set(p.get("gpu_color", "#E879F9"))
+        self.web_mem_color_var.set(p.get("mem_color", "#34D399"))
         self.web_card_bg_var.set(p.get("card_bg", "#0A0E16"))
         trans = int(p.get("card_trans", 54))
         self.web_card_trans_var.set(trans)
-        self.web_card_trans_lbl.config(text=f"{trans}%")
+        self.web_card_trans_entry_var.set(str(trans))
+        if "peak_enabled" in p:
+            self.peak_enabled_var.set(bool(p["peak_enabled"]))
+        if "peaks" in p and isinstance(p["peaks"], list):
+            self.peak_stages = [dict(x) for x in p["peaks"]]
+            self._refresh_peak_listbox()
 
     def save_custom_hud_preset(self):
         colors = [
             self.web_clock_color_var.get().strip().upper(),
             self.web_sec_color_var.get().strip().upper(),
             self.web_accent_var.get().strip().upper(),
+            self.web_cpu_color_var.get().strip().upper(),
             self.web_gpu_color_var.get().strip().upper(),
+            self.web_mem_color_var.get().strip().upper(),
             self.web_card_bg_var.get().strip().upper(),
         ]
         if any(not re.match(r"^#[0-9A-F]{6}$", c) for c in colors):
             messagebox.showwarning("格式錯誤", "儲存前請確認所有色碼欄位均為合法的 #RRGGBB 格式。")
             return
 
-        name = ask_custom_name("另存為新看板風格", "請為這組字形、透明度與多色搭配命名（不會覆蓋內建風格）：", parent=self.root)
+        self._on_trans_entry_commit()
+        name = ask_custom_name("另存為新看板風格", "請為這組字形、透明度、三條配色與峰值設定命名：", parent=self.root)
         if not name or not name.strip():
             return
         clean_name = name.strip()
@@ -1099,9 +1277,13 @@ class SSPControllerApp:
             "clock_color": colors[0],
             "sec_color": colors[1],
             "accent": colors[2],
-            "gpu_color": colors[3],
-            "card_bg": colors[4],
+            "cpu_color": colors[3],
+            "gpu_color": colors[4],
+            "mem_color": colors[5],
+            "card_bg": colors[6],
             "card_trans": int(self.web_card_trans_var.get()),
+            "peak_enabled": bool(self.peak_enabled_var.get()),
+            "peaks": [dict(x) for x in self.peak_stages],
         }
         self._save_custom_presets_to_disk()
 
@@ -1332,6 +1514,8 @@ class SSPControllerApp:
             return
 
         self._on_dim_entry_commit()
+        self._on_trans_entry_commit()
+
         dim_pct = int(self.web_dim_var.get())
         dim_val = round(dim_pct / 100.0, 2)
         card_trans_val = int(self.web_card_trans_var.get())
@@ -1340,8 +1524,11 @@ class SSPControllerApp:
         clock_c = self.web_clock_color_var.get().strip() or "#FFFFFF"
         sec_c = self.web_sec_color_var.get().strip() or "#38BDF8"
         accent_val = self.web_accent_var.get().strip() or "#38BDF8"
+        cpu_c = self.web_cpu_color_var.get().strip() or "#38BDF8"
         gpu_c = self.web_gpu_color_var.get().strip() or "#E879F9"
+        mem_c = self.web_mem_color_var.get().strip() or "#34D399"
         card_bg = self.web_card_bg_var.get().strip() or "#0A0E16"
+        peaks_str = serialize_peaks(self.peak_stages) if self.peak_enabled_var.get() else ""
 
         posx_val = int(self.web_posx_var.get())
         posy_val = int(self.web_posy_var.get())
@@ -1360,8 +1547,11 @@ class SSPControllerApp:
             "clock_color": clock_c,
             "sec_color": sec_c,
             "accent": accent_val,
+            "cpu_color": cpu_c,
             "gpu_color": gpu_c,
+            "mem_color": mem_c,
             "card_bg": card_bg,
+            "peaks": peaks_str,
             "posx": posx_val,
             "posy": posy_val,
             "zoom": zoom_val,
@@ -1372,7 +1562,7 @@ class SSPControllerApp:
         })
         full_url = f"file://{CLOCK_HTML_PATH}?{query}"
 
-        self.set_log("執行中：啟動動態背景時鐘與獨立配色網頁...")
+        self.set_log("執行中：啟動動態背景時鐘與獨立峰值配色網頁...")
 
         def worker():
             try:
@@ -1390,7 +1580,7 @@ class SSPControllerApp:
 
                 ok, out = run_ssp_cmd(["web", full_url], timeout=15)
                 if ok:
-                    self.set_log(f"成功：已套用動態背景 (位置:{align_val} 透明度:{card_trans_val}% 暗化:{dim_pct}%)")
+                    self.set_log(f"成功：已套用動態背景 (透明度:{card_trans_val}% 暗化:{dim_pct}% 峰值階段:{len(self.peak_stages) if self.peak_enabled_var.get() else 0})")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
@@ -1681,7 +1871,7 @@ class SSPControllerApp:
                 if "card_trans" in qs:
                     ct = int(float(qs["card_trans"][0]))
                     self.web_card_trans_var.set(ct)
-                    self.web_card_trans_lbl.config(text=f"{ct}%")
+                    self.web_card_trans_entry_var.set(str(ct))
                 if "align" in qs:
                     self.web_align_var.set(qs["align"][0])
                 if "font" in qs and qs["font"][0] in CLOCK_FONT_REV:
@@ -1692,10 +1882,24 @@ class SSPControllerApp:
                     self.web_sec_color_var.set(qs["sec_color"][0].upper())
                 if "accent" in qs:
                     self.web_accent_var.set(qs["accent"][0].upper())
+                if "cpu_color" in qs:
+                    self.web_cpu_color_var.set(qs["cpu_color"][0].upper())
+                elif "accent" in qs:
+                    self.web_cpu_color_var.set(qs["accent"][0].upper())
                 if "gpu_color" in qs:
                     self.web_gpu_color_var.set(qs["gpu_color"][0].upper())
+                if "mem_color" in qs:
+                    self.web_mem_color_var.set(qs["mem_color"][0].upper())
                 if "card_bg" in qs:
                     self.web_card_bg_var.set(qs["card_bg"][0].upper())
+                if "peaks" in qs:
+                    raw_pk = qs["peaks"][0].strip()
+                    if raw_pk:
+                        self.peak_enabled_var.set(True)
+                        self.peak_stages = parse_peaks_string(raw_pk)
+                    else:
+                        self.peak_enabled_var.set(False)
+                    self._refresh_peak_listbox()
                 if "posx" in qs:
                     self.web_posx_var.set(int(float(qs["posx"][0])))
                 if "posy" in qs:

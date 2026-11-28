@@ -151,12 +151,21 @@
     .stat-value {
       font-size: 26px;
       font-weight: 700;
-      color: var(--accent, #38bdf8);
+      color: var(--cpu-color, #38bdf8);
       text-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
+      transition: color 0.35s ease;
+    }
+
+    .cpu-val-text {
+      color: var(--cpu-color, #38bdf8);
     }
 
     .gpu-val-text {
       color: var(--gpu-color, #e879f9);
+    }
+
+    .mem-val-text {
+      color: var(--mem-color, #34d399);
     }
 
     .progress-track {
@@ -171,20 +180,16 @@
       height: 100%;
       width: 0%;
       border-radius: 999px;
-      background: var(--accent, #38bdf8);
-      transition: width 0.5s ease, background 0.4s ease;
+      background: var(--cpu-color, #38bdf8);
+      transition: width 0.5s ease, background-color 0.35s ease;
     }
 
     .progress-fill.gpu {
       background: var(--gpu-color, #e879f9);
     }
 
-    .progress-fill.warn {
-      background: linear-gradient(90deg, #f59e0b, #fbbf24);
-    }
-
-    .progress-fill.high {
-      background: linear-gradient(90deg, #ef4444, #f87171);
+    .progress-fill.mem {
+      background: var(--mem-color, #34d399);
     }
 
     .metrics-grid {
@@ -354,7 +359,7 @@
             <span class="stat-title">CPU 負載</span>
             <span class="stat-sub" data-field="cpu-detail">Load --</span>
           </div>
-          <span class="stat-value" data-field="cpu-val">--%</span>
+          <span class="stat-value cpu-val-text" data-field="cpu-val">--%</span>
         </div>
         <div class="progress-track">
           <div class="progress-fill" data-bar="cpu-bar"></div>
@@ -380,10 +385,10 @@
             <span class="stat-title">記憶體 RAM</span>
             <span class="stat-sub" data-field="mem-detail">-- / -- GB</span>
           </div>
-          <span class="stat-value" data-field="mem-val">--%</span>
+          <span class="stat-value mem-val-text" data-field="mem-val">--%</span>
         </div>
         <div class="progress-track">
-          <div class="progress-fill" data-bar="mem-bar"></div>
+          <div class="progress-fill mem" data-bar="mem-bar"></div>
         </div>
       </div>
 
@@ -415,7 +420,7 @@
             <span class="stat-title">CPU 負載</span>
             <span class="stat-sub" data-field="cpu-detail">Load --</span>
           </div>
-          <span class="stat-value" data-field="cpu-val">--%</span>
+          <span class="stat-value cpu-val-text" data-field="cpu-val">--%</span>
         </div>
         <div class="progress-track">
           <div class="progress-fill" data-bar="cpu-bar"></div>
@@ -441,10 +446,10 @@
             <span class="stat-title">記憶體 RAM</span>
             <span class="stat-sub" data-field="mem-detail">-- / -- GB</span>
           </div>
-          <span class="stat-value" data-field="mem-val">--%</span>
+          <span class="stat-value mem-val-text" data-field="mem-val">--%</span>
         </div>
         <div class="progress-track">
-          <div class="progress-fill" data-bar="mem-bar"></div>
+          <div class="progress-fill mem" data-bar="mem-bar"></div>
         </div>
       </div>
     </div>
@@ -532,18 +537,36 @@
       return `rgba(${r}, ${g}, ${b}, ${alpha})`;
     }
 
+    function parsePeakStages(rawStr) {
+      if (!rawStr) return [];
+      const stages = [];
+      rawStr.split(",").forEach(part => {
+        const idx = part.indexOf(":");
+        if (idx <= 0) return;
+        const th = parseFloat(part.slice(0, idx));
+        const col = part.slice(idx + 1).trim();
+        if (!isNaN(th) && /^#[0-9a-fA-F]{6}$/.test(col)) {
+          stages.push({ threshold: th, color: col });
+        }
+      });
+      stages.sort((a, b) => a.threshold - b.threshold);
+      return stages;
+    }
+
     const params = new URLSearchParams(window.location.search);
     const rawBg = params.get("bg") || "/Users/kidsmacmini/Pictures/bg_test.jpg";
     const dim = parseFloat(params.get("dim") ?? "0.35");
     const align = params.get("align") || "right";
     const accent = params.get("accent") || "#38BDF8";
+    const cpuColor = params.get("cpu_color") || accent;
+    const gpuColor = params.get("gpu_color") || "#E879F9";
+    const memColor = params.get("mem_color") || "#34D399";
     const clockColor = params.get("clock_color") || "#FFFFFF";
     const secColor = params.get("sec_color") || accent;
-    const gpuColor = params.get("gpu_color") || "#E879F9";
     const cardBgHex = params.get("card_bg") || "#0A0E16";
     const fontKey = params.get("font") || "sf";
+    const peakStages = parsePeakStages(params.get("peaks") || "");
 
-    // card_trans: 0 (完全不透明) ~ 100 (完全透明), 預設 54
     const rawTrans = parseFloat(params.get("card_trans") ?? "54");
     const cardTrans = Math.min(100, Math.max(0, isNaN(rawTrans) ? 54 : rawTrans));
     const cardAlpha = Number(((100 - cardTrans) / 100).toFixed(3));
@@ -563,7 +586,9 @@
     rootStyle.setProperty("--clock-color", clockColor);
     rootStyle.setProperty("--sec-color", secColor);
     rootStyle.setProperty("--accent", accent);
+    rootStyle.setProperty("--cpu-color", cpuColor);
     rootStyle.setProperty("--gpu-color", gpuColor);
+    rootStyle.setProperty("--mem-color", memColor);
 
     rootStyle.setProperty("--card-bg", hexToRgba(cardBgHex, cardAlpha));
     rootStyle.setProperty("--card-border", `rgba(255, 255, 255, ${(0.22 * cardAlpha).toFixed(3)})`);
@@ -654,15 +679,25 @@
       });
     }
 
-    function applyBarAll(barName, pct) {
-      document.querySelectorAll(`[data-bar="${barName}"]`).forEach(barEl => {
-        barEl.style.width = `${Math.min(100, Math.max(0, pct))}%`;
-        barEl.classList.remove("warn", "high");
-        if (pct >= 85) {
-          barEl.classList.add("high");
-        } else if (pct >= 65) {
-          barEl.classList.add("warn");
+    function resolveMetricColor(pct, baseColor) {
+      let active = baseColor;
+      for (let i = 0; i < peakStages.length; i++) {
+        if (pct >= peakStages[i].threshold) {
+          active = peakStages[i].color;
         }
+      }
+      return active;
+    }
+
+    function applyMetricBarAll(barName, valFieldName, pct, baseColor) {
+      const clamped = Math.min(100, Math.max(0, pct));
+      const color = resolveMetricColor(clamped, baseColor);
+      document.querySelectorAll(`[data-bar="${barName}"]`).forEach(barEl => {
+        barEl.style.width = `${clamped}%`;
+        barEl.style.background = color;
+      });
+      document.querySelectorAll(`[data-field="${valFieldName}"]`).forEach(valEl => {
+        valEl.style.color = color;
       });
     }
 
@@ -683,19 +718,19 @@
         if (!res.ok) return;
         const data = await res.json();
 
-        const cpu = Number(data.cpu_percent || 0).toFixed(1);
-        setFieldAll("cpu-val", `${cpu}%`);
+        const cpuNum = Number(data.cpu_percent || 0);
+        setFieldAll("cpu-val", `${cpuNum.toFixed(1)}%`);
         setFieldAll("cpu-detail", `User ${data.cpu_user}% · Sys ${data.cpu_sys}% · Load ${data.load_1m}`);
-        applyBarAll("cpu-bar", Number(cpu));
+        applyMetricBarAll("cpu-bar", "cpu-val", cpuNum, cpuColor);
 
-        const gpu = Number(data.gpu_percent || 0).toFixed(1);
-        setFieldAll("gpu-val", `${gpu}%`);
-        applyBarAll("gpu-bar", Number(gpu));
+        const gpuNum = Number(data.gpu_percent || 0);
+        setFieldAll("gpu-val", `${gpuNum.toFixed(1)}%`);
+        applyMetricBarAll("gpu-bar", "gpu-val", gpuNum, gpuColor);
 
-        const memPct = Number(data.mem_percent || 0).toFixed(1);
-        setFieldAll("mem-val", `${memPct}%`);
+        const memNum = Number(data.mem_percent || 0);
+        setFieldAll("mem-val", `${memNum.toFixed(1)}%`);
         setFieldAll("mem-detail", `${data.mem_used_gb} / ${data.mem_total_gb} GB`);
-        applyBarAll("mem-bar", Number(memPct));
+        applyMetricBarAll("mem-bar", "mem-val", memNum, memColor);
 
         setFieldAll("soc-temp", data.soc_temp_c !== null ? `${data.soc_temp_c}°C` : "N/A");
         setFieldAll("soc-power", data.soc_power_w !== null ? `${data.soc_power_w} W` : "N/A");
