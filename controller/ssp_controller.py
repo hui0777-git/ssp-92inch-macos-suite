@@ -381,6 +381,7 @@ class SSPControllerApp:
         self.playlist: list[dict] = []
         self.custom_theme_presets: dict[str, dict] = {}
         self.custom_wb_presets: dict[str, dict] = {}
+        self.last_theme_preview = "clock"
         self._load_custom_presets()
 
         self._build_ui()
@@ -617,8 +618,8 @@ class SSPControllerApp:
         ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
         ttk.Button(btn_row, text="🖼️ 立即套用動態背景與裁切", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
-        # 區塊 2：內建儀表板與時鐘純色主題（支援自訂儲存）
-        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (支援儲存自訂配色組合) ", padding=10)
+        # 區塊 2：內建儀表板與時鐘純色主題
+        color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (支援新增自訂命名配色組合) ", padding=10)
         color_frame.pack(fill=tk.BOTH, expand=True)
 
         target_row = ttk.Frame(color_frame)
@@ -643,7 +644,7 @@ class SSPControllerApp:
         self.theme_preset_cb.pack(side=tk.LEFT, padx=6)
         self.theme_preset_cb.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
-        ttk.Button(preset_row, text="💾 儲存目前配色", command=self.save_custom_theme_preset).pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Button(preset_row, text="➕ 另存為新配色", command=self.save_custom_theme_preset).pack(side=tk.LEFT, padx=(4, 4))
         ttk.Button(preset_row, text="🗑️ 刪除自訂", command=self.delete_custom_theme_preset).pack(side=tk.LEFT)
 
         hex_row = ttk.Frame(color_frame)
@@ -661,8 +662,8 @@ class SSPControllerApp:
         color_btn_row = ttk.Frame(color_frame)
         color_btn_row.pack(fill=tk.X)
         ttk.Button(color_btn_row, text="🔄 還原預設配色", command=self.reset_theme_settings).pack(side=tk.LEFT)
-        ttk.Button(color_btn_row, text="🎨 套用配色並顯示儀表板", command=lambda: self.save_color_theme("dashboard")).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(color_btn_row, text="🕒 套用配色並顯示內建時鐘", command=lambda: self.save_color_theme("clock")).pack(side=tk.RIGHT)
+        ttk.Button(color_btn_row, text="✅ 套用配色至勾選對象", command=self.apply_checked_color_theme).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(color_btn_row, text="👁️ 切換預覽時鐘/儀表板", command=self.toggle_theme_preview_screen).pack(side=tk.RIGHT)
 
     def _build_rotation_tab(self, parent: ttk.Frame):
         rot_frame = ttk.LabelFrame(parent, text=" 自動輪播清單設定 (開機預設循環播放) ", padding=10)
@@ -758,7 +759,7 @@ class SSPControllerApp:
         ttk.Button(sleep_btns, text="📄 查看睡眠日誌", command=self.view_sleep_log).pack(side=tk.RIGHT)
 
     def _build_color_tab(self, parent: ttk.Frame):
-        wb_frame = ttk.LabelFrame(parent, text=" 1. 螢幕白平衡與色溫即時校準 (支援儲存自訂色溫預設) ", padding=10)
+        wb_frame = ttk.LabelFrame(parent, text=" 1. 螢幕白平衡與色溫即時校準 (支援新增自訂命名色溫預設) ", padding=10)
         wb_frame.pack(fill=tk.X, pady=(0, 10))
 
         preset_row = ttk.Frame(wb_frame)
@@ -775,7 +776,7 @@ class SSPControllerApp:
         self.wb_preset_cb.pack(side=tk.LEFT, padx=6)
         self.wb_preset_cb.bind("<<ComboboxSelected>>", self._on_wb_preset_selected)
 
-        ttk.Button(preset_row, text="💾 儲存目前色溫", command=self.save_custom_wb_preset).pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Button(preset_row, text="➕ 另存為新色溫", command=self.save_custom_wb_preset).pack(side=tk.LEFT, padx=(4, 4))
         ttk.Button(preset_row, text="🗑️ 刪除自訂", command=self.delete_custom_wb_preset).pack(side=tk.LEFT)
 
         row1 = ttk.Frame(wb_frame)
@@ -872,17 +873,21 @@ class SSPControllerApp:
             messagebox.showwarning("格式錯誤", "儲存前請確認背景色碼與強調色碼均為合法的 #RRGGBB 格式。")
             return
 
-        name = simpledialog.askstring("儲存自訂純色主題", "請輸入這組配色的名稱（例如：我的暖白）：", parent=self.root)
+        name = simpledialog.askstring("另存為新配色預設", "請為這組新配色命名（將新增至下拉選單，不會覆蓋內建預設）：", parent=self.root)
         if not name or not name.strip():
             return
         clean_name = name.strip()
+        if clean_name in self.custom_theme_presets:
+            if not messagebox.askyesno("名稱重複", f"自訂配色「{clean_name}」已存在，是否覆蓋？"):
+                return
+
         self.custom_theme_presets[clean_name] = {"bg": bg_val, "accent": accent_val}
         self._save_custom_presets_to_disk()
 
         all_keys = list(self._get_all_theme_presets().keys())
         self.theme_preset_cb["values"] = all_keys
         self.preset_var.set(f"[自訂] {clean_name}")
-        self.set_log(f"成功：已儲存自訂配色「{clean_name}」({bg_val} / {accent_val})")
+        self.set_log(f"成功：已新增自訂配色「{clean_name}」({bg_val} / {accent_val})")
 
     def delete_custom_theme_preset(self):
         sel = self.preset_var.get()
@@ -900,10 +905,14 @@ class SSPControllerApp:
             self.set_log(f"已刪除自訂配色「{clean_name}」")
 
     def save_custom_wb_preset(self):
-        name = simpledialog.askstring("儲存自訂色溫預設", "請輸入這組色溫校準的名稱（例如：夜間不刺眼）：", parent=self.root)
+        name = simpledialog.askstring("另存為新色溫預設", "請為這組新色溫命名（將新增至下拉選單，不會覆蓋內建預設）：", parent=self.root)
         if not name or not name.strip():
             return
         clean_name = name.strip()
+        if clean_name in self.custom_wb_presets:
+            if not messagebox.askyesno("名稱重複", f"自訂色溫「{clean_name}」已存在，是否覆蓋？"):
+                return
+
         self.custom_wb_presets[clean_name] = {
             "temp": int(self.wb_temp_var.get()),
             "tint": int(self.wb_tint_var.get()),
@@ -915,7 +924,7 @@ class SSPControllerApp:
         all_keys = list(self._get_all_wb_presets().keys())
         self.wb_preset_cb["values"] = all_keys
         self.wb_preset_var.set(f"[自訂] {clean_name}")
-        self.set_log(f"成功：已儲存自訂色溫預設「{clean_name}」")
+        self.set_log(f"成功：已新增自訂色溫預設「{clean_name}」")
 
     def delete_custom_wb_preset(self):
         sel = self.wb_preset_var.get()
@@ -1116,17 +1125,50 @@ class SSPControllerApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def save_color_theme(self, preview_mode: str):
-        if not self.theme_apply_dash.get() and not self.theme_apply_clock.get():
+    def apply_checked_color_theme(self):
+        dash_checked = self.theme_apply_dash.get()
+        clock_checked = self.theme_apply_clock.get()
+        if not dash_checked and not clock_checked:
             messagebox.showwarning("提示", "請至少勾選一個套用對象（儀表板或時鐘）。")
             return
 
-        bg_val = self.bg_color_var.get().strip()
-        accent_val = self.accent_color_var.get().strip()
-        if not re.match(r"^#[0-9a-fA-F]{6}$", bg_val):
+        if dash_checked and not clock_checked:
+            preview_mode = "dashboard"
+        elif clock_checked and not dash_checked:
+            preview_mode = "clock"
+        else:
+            preview_mode = "dashboard"
+
+        self.save_color_theme(preview_mode)
+
+    def toggle_theme_preview_screen(self):
+        dash_checked = self.theme_apply_dash.get()
+        clock_checked = self.theme_apply_clock.get()
+        if dash_checked and clock_checked:
+            next_mode = "clock" if self.last_theme_preview == "dashboard" else "dashboard"
+        elif dash_checked:
+            next_mode = "dashboard"
+        elif clock_checked:
+            next_mode = "clock"
+        else:
+            messagebox.showwarning("提示", "請至少勾選一個套用對象（儀表板或時鐘）。")
+            return
+        self.last_theme_preview = next_mode
+        self._exec_async([next_mode], f"切換預覽至 {next_mode}")
+
+    def save_color_theme(self, preview_mode: str):
+        dash_checked = self.theme_apply_dash.get()
+        clock_checked = self.theme_apply_clock.get()
+        if not dash_checked and not clock_checked:
+            messagebox.showwarning("提示", "請至少勾選一個套用對象（儀表板或時鐘）。")
+            return
+
+        bg_val = self.bg_color_var.get().strip().upper()
+        accent_val = self.accent_color_var.get().strip().upper()
+        if not re.match(r"^#[0-9A-F]{6}$", bg_val):
             messagebox.showwarning("格式錯誤", "背景色碼格式必須為 #RRGGBB（例如 #000000）。")
             return
-        if accent_val and not re.match(r"^#[0-9a-fA-F]{6}$", accent_val):
+        if accent_val and not re.match(r"^#[0-9A-F]{6}$", accent_val):
             messagebox.showwarning("格式錯誤", "強調色碼格式必須為 #RRGGBB（例如 #00D4FF）。")
             return
 
@@ -1137,18 +1179,18 @@ class SSPControllerApp:
             try:
                 text = CONFIG_PATH.read_text(encoding="utf-8")
                 targets = set()
-                if self.theme_apply_dash.get():
+                if dash_checked:
                     targets.add("dashboard")
-                if self.theme_apply_clock.get():
+                if clock_checked:
                     targets.add("clock")
 
                 cleaned = remove_toml_sections(text, targets)
                 new_sections = ""
-                if self.theme_apply_dash.get():
+                if dash_checked:
                     new_sections += f'\n[dashboard]\nbackground = "{bg_val}"\n'
                     if accent_val:
                         new_sections += f'accent = "{accent_val}"\n'
-                if self.theme_apply_clock.get():
+                if clock_checked:
                     new_sections += f'\n[clock]\nbackground = "{bg_val}"\n'
                     if accent_val:
                         new_sections += f'color = "{accent_val}"\n'
@@ -1164,8 +1206,10 @@ class SSPControllerApp:
                     ok, out = run_ssp_cmd(["config", "reload"])
 
                 if ok:
+                    self.last_theme_preview = preview_mode
                     run_ssp_cmd([preview_mode])
-                    self.set_log(f"成功：已套用純色主題並切換至 {preview_mode}")
+                    applied_names = " + ".join(sorted(targets))
+                    self.set_log(f"成功：已寫入 [{applied_names}] 配色並切換顯示 {preview_mode}")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
@@ -1180,6 +1224,7 @@ class SSPControllerApp:
             text = CONFIG_PATH.read_text(encoding="utf-8")
             cleaned = remove_toml_sections(text, {"dashboard", "clock"})
             CONFIG_PATH.write_text(cleaned, encoding="utf-8")
+            self.preset_var.set("經典純黑 (Classic Black)")
             self.bg_color_var.set("#000000")
             self.accent_color_var.set("#00D4FF")
             self._exec_async(["config", "reload"], "還原儀表板與時鐘預設外觀")
@@ -1329,15 +1374,25 @@ class SSPControllerApp:
             if r_match:
                 self.rotate_var.set(int(r_match.group(1)) == 180)
 
+            has_dash = bool(re.search(r"^\s*\[dashboard\]", text, re.M))
+            has_clock = bool(re.search(r"^\s*\[clock\]", text, re.M))
+            if has_dash or has_clock:
+                self.theme_apply_dash.set(has_dash)
+                self.theme_apply_clock.set(has_clock)
+
             theme_m = re.search(r"^\s*\[(dashboard|clock)\](.*?)(?=\n\[|\Z)", text, re.S | re.M)
             if theme_m:
                 blk = theme_m.group(2)
                 bg_m = re.search(r'^\s*background\s*=\s*"(#[0-9a-fA-F]{6})"', blk, re.M)
-                if bg_m:
-                    self.bg_color_var.set(bg_m.group(1))
                 acc_m = re.search(r'^\s*(?:accent|color)\s*=\s*"(#[0-9a-fA-F]{6})"', blk, re.M)
+                if bg_m:
+                    self.bg_color_var.set(bg_m.group(1).upper())
                 if acc_m:
-                    self.accent_color_var.set(acc_m.group(1))
+                    self.accent_color_var.set(acc_m.group(1).upper())
+                for k, v in self._get_all_theme_presets().items():
+                    if v["bg"].upper() == self.bg_color_var.get() and v["accent"].upper() == self.accent_color_var.get():
+                        self.preset_var.set(k)
+                        break
 
             web_m = re.search(r'url\s*=\s*"([^"]*clock_bg\.html[^"]*)"', text)
             if web_m:
@@ -1365,6 +1420,15 @@ class SSPControllerApp:
                     self.wb_con_var.set(int(float(qs["con"][0])))
                 self._update_crop_labels()
                 self._update_wb_labels()
+                for k, v in self._get_all_wb_presets().items():
+                    if (
+                        v["temp"] == self.wb_temp_var.get()
+                        and v["tint"] == self.wb_tint_var.get()
+                        and v["sat"] == self.wb_sat_var.get()
+                        and v["con"] == self.wb_con_var.get()
+                    ):
+                        self.wb_preset_var.set(k)
+                        break
 
             sched_blocks = re.findall(r"\[\[schedule\]\](.*?)(?=\n\[|\Z)", text, re.S)
             if sched_blocks:
