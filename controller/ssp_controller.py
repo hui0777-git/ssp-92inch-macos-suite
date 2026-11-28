@@ -1519,11 +1519,7 @@ class SSPControllerApp:
                 updated = update_display_section(text, br, rotate)
                 if save_startup:
                     cleaned = remove_toml_sections(updated, {"startup"})
-                    updated = cleaned + f'
-[startup]
-show = "web"
-url = "{full_url}"
-'
+                    updated = cleaned + "\n[startup]\nshow = \"web\"\nurl = \"" + full_url + "\"\n"
                 CONFIG_PATH.write_text(updated, encoding="utf-8")
 
                 run_ssp_cmd(["brightness", str(br)])
