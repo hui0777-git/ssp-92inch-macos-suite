@@ -72,7 +72,6 @@
       display: none;
     }
 
-    /* 全畫面光學白平衡與色溫校準濾鏡層 */
     #wb-calib-overlay {
       position: fixed;
       inset: 0;
@@ -85,10 +84,10 @@
     .glass-card {
       padding: 16px 32px;
       border-radius: 24px;
-      background: rgba(10, 14, 22, 0.44);
+      background: var(--card-bg, rgba(10, 14, 22, 0.44));
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.15);
       box-shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
     }
 
@@ -133,6 +132,10 @@
       text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
     }
 
+    #gpu-val {
+      color: var(--gpu-color, #e879f9);
+    }
+
     .progress-track {
       width: 100%;
       height: 8px;
@@ -145,12 +148,12 @@
       height: 100%;
       width: 0%;
       border-radius: 999px;
-      background: linear-gradient(90deg, var(--accent, #38bdf8), #60a5fa);
+      background: var(--accent, #38bdf8);
       transition: width 0.5s ease, background 0.4s ease;
     }
 
     .progress-fill.gpu {
-      background: linear-gradient(90deg, #a855f7, #ec4899);
+      background: var(--gpu-color, #e879f9);
     }
 
     .progress-fill.warn {
@@ -209,21 +212,23 @@
       align-items: baseline;
       line-height: 1;
       font-variant-numeric: tabular-nums;
+      font-family: var(--clock-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif);
     }
 
     #time-main {
       font-size: 124px;
       font-weight: 700;
-      letter-spacing: -2px;
+      letter-spacing: var(--clock-spacing, -2px);
+      color: var(--clock-color, #ffffff);
       text-shadow: 0 4px 24px rgba(0, 0, 0, 0.55);
     }
 
     #time-sec {
       font-size: 48px;
-      font-weight: 500;
+      font-weight: 600;
       margin-left: 12px;
-      opacity: 0.88;
-      color: var(--accent, #38bdf8);
+      opacity: 0.92;
+      color: var(--sec-color, #38bdf8);
       text-shadow: 0 2px 14px rgba(0, 0, 0, 0.5);
     }
 
@@ -234,7 +239,7 @@
       font-size: 25px;
       font-weight: 500;
       letter-spacing: 1px;
-      opacity: 0.92;
+      opacity: 0.94;
     }
 
     .weekday-badge {
@@ -243,7 +248,7 @@
       font-size: 20px;
       font-weight: 600;
       background: rgba(255, 255, 255, 0.14);
-      color: var(--accent, #38bdf8);
+      color: var(--sec-color, #38bdf8);
     }
 
     .weather-bar {
@@ -303,7 +308,7 @@
             <span class="stat-title">GPU 負載</span>
             <span class="stat-sub">Apple Silicon GPU</span>
           </div>
-          <span class="stat-value" id="gpu-val" style="color: #e879f9;">--%</span>
+          <span class="stat-value" id="gpu-val">--%</span>
         </div>
         <div class="progress-track">
           <div class="progress-fill gpu" id="gpu-bar"></div>
@@ -367,67 +372,100 @@
   <div id="wb-calib-overlay"></div>
 
   <script>
-    const DEFAULT_BG = "/Users/kidsmacmini/Pictures/bg_test.jpg";
-    const DEFAULT_DIM = 0.35;
-    const DEFAULT_ALIGN = "right";
-    const DEFAULT_ACCENT = "#38BDF8";
+    const FONT_MAP = {
+      sf: {
+        family: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang TC", sans-serif',
+        spacing: '-2px'
+      },
+      rounded: {
+        family: '"SF Pro Rounded", "Arial Rounded MT Bold", "PingFang TC", sans-serif',
+        spacing: '-1px'
+      },
+      mono: {
+        family: '"SF Mono", "Menlo", "Monaco", "Courier New", monospace',
+        spacing: '-3px'
+      },
+      serif: {
+        family: '"New York", "Georgia", "Times New Roman", "Songti TC", serif',
+        spacing: '0px'
+      },
+      condensed: {
+        family: '"DIN Condensed", "Arial Narrow", "Impact", sans-serif',
+        spacing: '2px'
+      },
+      futura: {
+        family: '"Futura", "Avenir Next", "Century Gothic", sans-serif',
+        spacing: '1px'
+      }
+    };
+
+    function hexToRgba(hex, alpha) {
+      const clean = (hex || "").replace("#", "");
+      if (clean.length !== 6) return `rgba(10, 14, 22, ${alpha})`;
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
 
     const params = new URLSearchParams(window.location.search);
-    const rawBg = params.get("bg") || DEFAULT_BG;
-    const dim = parseFloat(params.get("dim") ?? DEFAULT_DIM);
-    const align = params.get("align") || DEFAULT_ALIGN;
-    const accent = params.get("accent") || DEFAULT_ACCENT;
+    const rawBg = params.get("bg") || "/Users/kidsmacmini/Pictures/bg_test.jpg";
+    const dim = parseFloat(params.get("dim") ?? "0.35");
+    const align = params.get("align") || "right";
+    const accent = params.get("accent") || "#38BDF8";
+    const clockColor = params.get("clock_color") || "#FFFFFF";
+    const secColor = params.get("sec_color") || accent;
+    const gpuColor = params.get("gpu_color") || "#E879F9";
+    const cardBgHex = params.get("card_bg") || "#0A0E16";
+    const fontKey = params.get("font") || "sf";
+
     const posX = Math.min(100, Math.max(0, parseFloat(params.get("posx") ?? "50")));
     const posY = Math.min(100, Math.max(0, parseFloat(params.get("posy") ?? "50")));
     const zoomPct = Math.min(250, Math.max(100, parseFloat(params.get("zoom") ?? "100")));
-
-    // 白平衡與色彩參數: temp (-50 冷藍 ~ +50 暖黃), tint (-50 偏綠 ~ +50 偏洋紅)
     const tempShift = Math.min(50, Math.max(-50, parseFloat(params.get("temp") ?? "0")));
     const tintShift = Math.min(50, Math.max(-50, parseFloat(params.get("tint") ?? "0")));
     const satPct = Math.min(160, Math.max(40, parseFloat(params.get("sat") ?? "100")));
     const conPct = Math.min(140, Math.max(60, parseFloat(params.get("con") ?? "100")));
 
+    const fontCfg = FONT_MAP[fontKey] || FONT_MAP.sf;
     const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--clock-font", fontCfg.family);
+    rootStyle.setProperty("--clock-spacing", fontCfg.spacing);
+    rootStyle.setProperty("--clock-color", clockColor);
+    rootStyle.setProperty("--sec-color", secColor);
     rootStyle.setProperty("--accent", accent);
+    rootStyle.setProperty("--gpu-color", gpuColor);
+    rootStyle.setProperty("--card-bg", hexToRgba(cardBgHex, 0.46));
+
     rootStyle.setProperty("--pos-x", `${isNaN(posX) ? 50 : posX}%`);
     rootStyle.setProperty("--pos-y", `${isNaN(posY) ? 50 : posY}%`);
     rootStyle.setProperty("--zoom", `${isNaN(zoomPct) ? 1 : zoomPct / 100}`);
     rootStyle.setProperty("--sat", `${isNaN(satPct) ? 100 : satPct}%`);
     rootStyle.setProperty("--con", `${isNaN(conPct) ? 100 : conPct}%`);
 
-    // 計算 multiply 濾鏡 RGB 乘數 (255 = 無偏移)
     const tVal = isNaN(tempShift) ? 0 : tempShift;
     const gVal = isNaN(tintShift) ? 0 : tintShift;
-    let rMul = 255;
-    let gMul = 255;
-    let bMul = 255;
+    let rMul = 255, gMul = 255, bMul = 255;
 
     if (tVal > 0) {
-      // 暖色調（修正螢幕偏藍）：衰減藍色與部分綠色通道
       gMul -= tVal * 0.45;
       bMul -= tVal * 1.15;
     } else if (tVal < 0) {
-      // 冷色調（修正螢幕偏黃）：衰減紅色與部分綠色通道
       const absT = Math.abs(tVal);
       rMul -= absT * 0.95;
       gMul -= absT * 0.30;
     }
-
     if (gVal > 0) {
-      // 增加洋紅（修正螢幕偏綠）：衰減綠色通道
       gMul -= gVal * 0.85;
     } else if (gVal < 0) {
-      // 增加綠色（修正螢幕偏洋紅）：衰減紅與藍通道
       const absG = Math.abs(gVal);
       rMul -= absG * 0.45;
       bMul -= absG * 0.45;
     }
-
     rMul = Math.round(Math.min(255, Math.max(120, rMul)));
     gMul = Math.round(Math.min(255, Math.max(120, gMul)));
     bMul = Math.round(Math.min(255, Math.max(120, bMul)));
     document.getElementById("wb-calib-overlay").style.backgroundColor = `rgb(${rMul}, ${gMul}, ${bMul})`;
-
     document.getElementById("dim-overlay").style.background = `rgba(0, 0, 0, ${isNaN(dim) ? 0.35 : dim})`;
 
     const wrapper = document.getElementById("hud-wrapper");

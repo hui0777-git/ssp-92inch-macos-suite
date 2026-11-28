@@ -9,7 +9,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
+from tkinter import ttk, filedialog, messagebox, colorchooser
 
 EXTRA_PATHS = [
     os.path.expanduser("~/.local/bin"),
@@ -29,6 +29,59 @@ CROP_PREVIEW_PNG = Path("/tmp/ssp_crop_preview.png")
 SLEEP_SCRIPT = Path.home() / ".sleep"
 WAKEUP_SCRIPT = Path.home() / ".wakeup"
 SLEEP_LOG = Path("/tmp/ssp_sleep.log")
+
+CLOCK_FONT_OPTIONS = {
+    "現代無襯線 (SF Pro)": "sf",
+    "圓潤現代 (SF Rounded)": "rounded",
+    "科技等寬 (SF Mono)": "mono",
+    "經典襯線 (New York / Serif)": "serif",
+    "運動緊湊 (DIN Condensed)": "condensed",
+    "幾何未來 (Futura)": "futura",
+}
+CLOCK_FONT_REV = {v: k for k, v in CLOCK_FONT_OPTIONS.items()}
+
+BUILTIN_HUD_PRESETS = {
+    "深海極光 (預設冰藍)": {
+        "font": "sf",
+        "clock_color": "#FFFFFF",
+        "sec_color": "#38BDF8",
+        "accent": "#38BDF8",
+        "gpu_color": "#E879F9",
+        "card_bg": "#0A0E16",
+    },
+    "暖象牙白抗藍光 (護眼暖調)": {
+        "font": "rounded",
+        "clock_color": "#FFF6E9",
+        "sec_color": "#FFCC80",
+        "accent": "#FFB74D",
+        "gpu_color": "#FF8A65",
+        "card_bg": "#1A130D",
+    },
+    "賽博龐克霓虹 (Cyberpunk)": {
+        "font": "mono",
+        "clock_color": "#00F5D4",
+        "sec_color": "#FF2A85",
+        "accent": "#00F5D4",
+        "gpu_color": "#FEE440",
+        "card_bg": "#120624",
+    },
+    "極簡純白高對比 (Minimal White)": {
+        "font": "futura",
+        "clock_color": "#FFFFFF",
+        "sec_color": "#E2E8F0",
+        "accent": "#94A3B8",
+        "gpu_color": "#CBD5E1",
+        "card_bg": "#000000",
+    },
+    "森林翡翠金 (Emerald Gold)": {
+        "font": "serif",
+        "clock_color": "#FEF3C7",
+        "sec_color": "#34D399",
+        "accent": "#10B981",
+        "gpu_color": "#FBBF24",
+        "card_bg": "#061A14",
+    },
+}
 
 BUILTIN_THEME_PRESETS = {
     "經典純黑 (Classic Black)": {"bg": "#000000", "accent": "#00D4FF"},
@@ -106,7 +159,6 @@ done
 """
 
 
-
 def ask_custom_name(title: str, prompt: str, parent: tk.Misc | None = None) -> str | None:
     dlg = tk.Toplevel(parent)
     dlg.title(title)
@@ -118,11 +170,14 @@ def ask_custom_name(title: str, prompt: str, parent: tk.Misc | None = None) -> s
     var = tk.StringVar()
     entry = ttk.Entry(wrap, textvariable=var, width=32)
     entry.pack(fill=tk.X, pady=(0, 10))
+
     def on_ok(_event=None):
         result[0] = var.get()
         dlg.destroy()
+
     def on_cancel(_event=None):
         dlg.destroy()
+
     btns = ttk.Frame(wrap)
     btns.pack(fill=tk.X)
     ttk.Button(btns, text="取消", command=on_cancel).pack(side=tk.RIGHT, padx=(6, 0))
@@ -140,6 +195,7 @@ def ask_custom_name(title: str, prompt: str, parent: tk.Misc | None = None) -> s
     entry.focus_set()
     dlg.wait_window()
     return result[0]
+
 
 def run_cmd(cmd: list[str], timeout: int = 12) -> tuple[bool, str]:
     try:
@@ -410,10 +466,11 @@ class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("880x730")
-        self.root.minsize(840, 690)
+        self.root.geometry("900x770")
+        self.root.minsize(860, 730)
 
         self.playlist: list[dict] = []
+        self.custom_hud_presets: dict[str, dict] = {}
         self.custom_theme_presets: dict[str, dict] = {}
         self.custom_wb_presets: dict[str, dict] = {}
         self.last_theme_preview = "clock"
@@ -428,19 +485,28 @@ class SSPControllerApp:
             return
         try:
             data = json.loads(CUSTOM_PRESETS_PATH.read_text(encoding="utf-8"))
+            self.custom_hud_presets = data.get("hud", {})
             self.custom_theme_presets = data.get("theme", {})
             self.custom_wb_presets = data.get("wb", {})
         except Exception:
+            self.custom_hud_presets = {}
             self.custom_theme_presets = {}
             self.custom_wb_presets = {}
 
     def _save_custom_presets_to_disk(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         payload = {
+            "hud": self.custom_hud_presets,
             "theme": self.custom_theme_presets,
             "wb": self.custom_wb_presets,
         }
         CUSTOM_PRESETS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _get_all_hud_presets(self) -> dict[str, dict]:
+        merged = dict(BUILTIN_HUD_PRESETS)
+        for name, vals in self.custom_hud_presets.items():
+            merged[f"[自訂] {name}"] = vals
+        return merged
 
     def _get_all_theme_presets(self) -> dict[str, dict]:
         merged = dict(BUILTIN_THEME_PRESETS)
@@ -565,11 +631,11 @@ class SSPControllerApp:
         ttk.Button(disp_frame, text="套用硬體設定", command=self.save_display_settings).pack(side=tk.RIGHT)
 
     def _build_theme_tab(self, parent: ttk.Frame):
-        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 滿版圖片 / GIF / MP4 動態背景＋時鐘與系統監控 (支援 1920×462 裁切取景) ", padding=10)
+        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 滿版圖片 / GIF / MP4 動態背景＋時鐘字形與獨立配色 ", padding=10)
         web_clock_frame.pack(fill=tk.X, pady=(0, 10))
 
         img_row = ttk.Frame(web_clock_frame)
-        img_row.pack(fill=tk.X, pady=(0, 8))
+        img_row.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(img_row, text="背景圖片/影片：").pack(side=tk.LEFT)
         self.web_bg_var = tk.StringVar(value=str(Path.home() / "Pictures/bg_test.jpg"))
         ttk.Entry(img_row, textvariable=self.web_bg_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
@@ -577,9 +643,9 @@ class SSPControllerApp:
         ttk.Button(img_row, text="✂️ 視覺化框選裁切", command=self.open_visual_cropper).pack(side=tk.LEFT)
 
         crop_row = ttk.Frame(web_clock_frame)
-        crop_row.pack(fill=tk.X, pady=(0, 8))
+        crop_row.pack(fill=tk.X, pady=(0, 6))
 
-        ttk.Label(crop_row, text="水平位置(X)：").pack(side=tk.LEFT)
+        ttk.Label(crop_row, text="水平(X)：").pack(side=tk.LEFT)
         self.web_posx_var = tk.IntVar(value=50)
         self.web_posx_lbl = ttk.Label(crop_row, text="50%", width=4)
         ttk.Scale(
@@ -588,12 +654,12 @@ class SSPControllerApp:
             to=100,
             orient=tk.HORIZONTAL,
             variable=self.web_posx_var,
-            length=110,
+            length=115,
             command=lambda v: self.web_posx_lbl.config(text=f"{int(float(v))}%"),
         ).pack(side=tk.LEFT, padx=3)
         self.web_posx_lbl.pack(side=tk.LEFT, padx=(0, 12))
 
-        ttk.Label(crop_row, text="垂直裁切(Y)：").pack(side=tk.LEFT)
+        ttk.Label(crop_row, text="垂直(Y)：").pack(side=tk.LEFT)
         self.web_posy_var = tk.IntVar(value=50)
         self.web_posy_lbl = ttk.Label(crop_row, text="50%", width=4)
         ttk.Scale(
@@ -602,12 +668,12 @@ class SSPControllerApp:
             to=100,
             orient=tk.HORIZONTAL,
             variable=self.web_posy_var,
-            length=110,
+            length=115,
             command=lambda v: self.web_posy_lbl.config(text=f"{int(float(v))}%"),
         ).pack(side=tk.LEFT, padx=3)
         self.web_posy_lbl.pack(side=tk.LEFT, padx=(0, 12))
 
-        ttk.Label(crop_row, text="畫面縮放：").pack(side=tk.LEFT)
+        ttk.Label(crop_row, text="縮放：").pack(side=tk.LEFT)
         self.web_zoom_var = tk.IntVar(value=100)
         self.web_zoom_lbl = ttk.Label(crop_row, text="100%", width=5)
         ttk.Scale(
@@ -616,49 +682,103 @@ class SSPControllerApp:
             to=250,
             orient=tk.HORIZONTAL,
             variable=self.web_zoom_var,
-            length=110,
+            length=115,
             command=lambda v: self.web_zoom_lbl.config(text=f"{int(float(v))}%"),
         ).pack(side=tk.LEFT, padx=3)
         self.web_zoom_lbl.pack(side=tk.LEFT)
 
-        opt_row = ttk.Frame(web_clock_frame)
-        opt_row.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(opt_row, text="暗化遮罩：").pack(side=tk.LEFT)
+        # 字形與看板風格預設列
+        font_row = ttk.Frame(web_clock_frame)
+        font_row.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Label(font_row, text="時鐘字形：").pack(side=tk.LEFT)
+        self.web_font_var = tk.StringVar(value="現代無襯線 (SF Pro)")
+        ttk.Combobox(
+            font_row,
+            textvariable=self.web_font_var,
+            values=list(CLOCK_FONT_OPTIONS.keys()),
+            width=22,
+            state="readonly",
+        ).pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Label(font_row, text="看板風格預設：").pack(side=tk.LEFT)
+        self.hud_preset_var = tk.StringVar(value="深海極光 (預設冰藍)")
+        self.hud_preset_cb = ttk.Combobox(
+            font_row,
+            textvariable=self.hud_preset_var,
+            values=list(self._get_all_hud_presets().keys()),
+            width=24,
+            state="readonly",
+        )
+        self.hud_preset_cb.pack(side=tk.LEFT, padx=4)
+        self.hud_preset_cb.bind("<<ComboboxSelected>>", self._on_hud_preset_selected)
+
+        ttk.Button(font_row, text="➕ 另存風格", command=self.save_custom_hud_preset).pack(side=tk.LEFT, padx=(4, 2))
+        ttk.Button(font_row, text="🗑️", width=3, command=self.delete_custom_hud_preset).pack(side=tk.LEFT)
+
+        # 獨立配色第 1 列：主時鐘色、秒數/標籤色、數據強調色
+        c_row1 = ttk.Frame(web_clock_frame)
+        c_row1.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Label(c_row1, text="主時鐘色：").pack(side=tk.LEFT)
+        self.web_clock_color_var = tk.StringVar(value="#FFFFFF")
+        ttk.Entry(c_row1, textvariable=self.web_clock_color_var, width=8).pack(side=tk.LEFT, padx=3)
+        ttk.Button(c_row1, text="選色", width=5, command=lambda: self._pick_color(self.web_clock_color_var)).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(c_row1, text="秒數/星期色：").pack(side=tk.LEFT)
+        self.web_sec_color_var = tk.StringVar(value="#38BDF8")
+        ttk.Entry(c_row1, textvariable=self.web_sec_color_var, width=8).pack(side=tk.LEFT, padx=3)
+        ttk.Button(c_row1, text="選色", width=5, command=lambda: self._pick_color(self.web_sec_color_var)).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(c_row1, text="數據強調色：").pack(side=tk.LEFT)
+        self.web_accent_var = tk.StringVar(value="#38BDF8")
+        ttk.Entry(c_row1, textvariable=self.web_accent_var, width=8).pack(side=tk.LEFT, padx=3)
+        ttk.Button(c_row1, text="選色", width=5, command=lambda: self._pick_color(self.web_accent_var)).pack(side=tk.LEFT)
+
+        # 獨立配色第 2 列：GPU 進度條色、玻璃卡片底色、暗化遮罩、時鐘位置
+        c_row2 = ttk.Frame(web_clock_frame)
+        c_row2.pack(fill=tk.X, pady=(0, 8))
+
+        ttk.Label(c_row2, text="GPU 條色：").pack(side=tk.LEFT)
+        self.web_gpu_color_var = tk.StringVar(value="#E879F9")
+        ttk.Entry(c_row2, textvariable=self.web_gpu_color_var, width=8).pack(side=tk.LEFT, padx=3)
+        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_gpu_color_var)).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(c_row2, text="卡片底色：").pack(side=tk.LEFT)
+        self.web_card_bg_var = tk.StringVar(value="#0A0E16")
+        ttk.Entry(c_row2, textvariable=self.web_card_bg_var, width=8).pack(side=tk.LEFT, padx=3)
+        ttk.Button(c_row2, text="選色", width=5, command=lambda: self._pick_color(self.web_card_bg_var)).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(c_row2, text="暗化：").pack(side=tk.LEFT)
         self.web_dim_var = tk.IntVar(value=35)
-        self.web_dim_label = ttk.Label(opt_row, text="35%", width=5)
-        dim_scale = ttk.Scale(
-            opt_row,
+        self.web_dim_label = ttk.Label(c_row2, text="35%", width=4)
+        ttk.Scale(
+            c_row2,
             from_=0,
             to=85,
             orient=tk.HORIZONTAL,
             variable=self.web_dim_var,
-            length=130,
+            length=75,
             command=lambda v: self.web_dim_label.config(text=f"{int(float(v))}%"),
-        )
-        dim_scale.pack(side=tk.LEFT, padx=4)
-        self.web_dim_label.pack(side=tk.LEFT, padx=(0, 15))
+        ).pack(side=tk.LEFT, padx=2)
+        self.web_dim_label.pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(opt_row, text="時鐘位置：").pack(side=tk.LEFT)
+        ttk.Label(c_row2, text="位置：").pack(side=tk.LEFT)
         self.web_align_var = tk.StringVar(value="right")
-        ttk.Combobox(opt_row, textvariable=self.web_align_var, values=["right", "center", "left"], width=8, state="readonly").pack(side=tk.LEFT, padx=(4, 15))
-
-        ttk.Label(opt_row, text="強調色：").pack(side=tk.LEFT)
-        self.web_accent_var = tk.StringVar(value="#38BDF8")
-        ttk.Entry(opt_row, textvariable=self.web_accent_var, width=9).pack(side=tk.LEFT, padx=4)
-        ttk.Button(opt_row, text="選色", command=lambda: self._pick_color(self.web_accent_var)).pack(side=tk.LEFT)
+        ttk.Combobox(c_row2, textvariable=self.web_align_var, values=["right", "center", "left"], width=6, state="readonly").pack(side=tk.LEFT, padx=2)
 
         btn_row = ttk.Frame(web_clock_frame)
         btn_row.pack(fill=tk.X)
         self.web_startup_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
-        ttk.Button(btn_row, text="🖼️ 立即套用動態背景與裁切", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+        ttk.Button(btn_row, text="🖼️ 立即套用動態背景、字形與配色", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
         # 區塊 2：內建儀表板與時鐘純色主題
         color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (支援新增自訂命名配色組合) ", padding=10)
         color_frame.pack(fill=tk.BOTH, expand=True)
 
         target_row = ttk.Frame(color_frame)
-        target_row.pack(fill=tk.X, pady=(0, 8))
+        target_row.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(target_row, text="套用對象：", font=("Helvetica", 12, "bold")).pack(side=tk.LEFT)
         self.theme_apply_dash = tk.BooleanVar(value=True)
         self.theme_apply_clock = tk.BooleanVar(value=True)
@@ -666,7 +786,7 @@ class SSPControllerApp:
         ttk.Checkbutton(target_row, text="🕒 內建時鐘 (Clock)", variable=self.theme_apply_clock).pack(side=tk.LEFT)
 
         preset_row = ttk.Frame(color_frame)
-        preset_row.pack(fill=tk.X, pady=(0, 8))
+        preset_row.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(preset_row, text="配色預設：").pack(side=tk.LEFT)
         self.preset_var = tk.StringVar(value="經典純黑 (Classic Black)")
         self.theme_preset_cb = ttk.Combobox(
@@ -683,7 +803,7 @@ class SSPControllerApp:
         ttk.Button(preset_row, text="🗑️ 刪除自訂", command=self.delete_custom_theme_preset).pack(side=tk.LEFT)
 
         hex_row = ttk.Frame(color_frame)
-        hex_row.pack(fill=tk.X, pady=(0, 8))
+        hex_row.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(hex_row, text="背景色碼：").pack(side=tk.LEFT)
         self.bg_color_var = tk.StringVar(value="#000000")
         ttk.Entry(hex_row, textvariable=self.bg_color_var, width=10).pack(side=tk.LEFT, padx=4)
@@ -901,6 +1021,69 @@ class SSPControllerApp:
         bake_btns.pack(fill=tk.X)
         ttk.Button(bake_btns, text="🎞️ 輸出校色檔案至 ~/Pictures 並立即投放", command=self.bake_and_play_calibrated_media).pack(side=tk.RIGHT)
 
+    def _on_hud_preset_selected(self, _event=None):
+        p = self._get_all_hud_presets().get(self.hud_preset_var.get())
+        if not p:
+            return
+        font_code = p.get("font", "sf")
+        if font_code in CLOCK_FONT_REV:
+            self.web_font_var.set(CLOCK_FONT_REV[font_code])
+        self.web_clock_color_var.set(p.get("clock_color", "#FFFFFF"))
+        self.web_sec_color_var.set(p.get("sec_color", "#38BDF8"))
+        self.web_accent_var.set(p.get("accent", "#38BDF8"))
+        self.web_gpu_color_var.set(p.get("gpu_color", "#E879F9"))
+        self.web_card_bg_var.set(p.get("card_bg", "#0A0E16"))
+
+    def save_custom_hud_preset(self):
+        colors = [
+            self.web_clock_color_var.get().strip().upper(),
+            self.web_sec_color_var.get().strip().upper(),
+            self.web_accent_var.get().strip().upper(),
+            self.web_gpu_color_var.get().strip().upper(),
+            self.web_card_bg_var.get().strip().upper(),
+        ]
+        if any(not re.match(r"^#[0-9A-F]{6}$", c) for c in colors):
+            messagebox.showwarning("格式錯誤", "儲存前請確認所有色碼欄位均為合法的 #RRGGBB 格式。")
+            return
+
+        name = ask_custom_name("另存為新看板風格", "請為這組字形與多色搭配命名（不會覆蓋內建風格）：", parent=self.root)
+        if not name or not name.strip():
+            return
+        clean_name = name.strip()
+        if clean_name in self.custom_hud_presets:
+            if not messagebox.askyesno("名稱重複", f"自訂風格「{clean_name}」已存在，是否覆蓋？"):
+                return
+
+        self.custom_hud_presets[clean_name] = {
+            "font": CLOCK_FONT_OPTIONS.get(self.web_font_var.get(), "sf"),
+            "clock_color": colors[0],
+            "sec_color": colors[1],
+            "accent": colors[2],
+            "gpu_color": colors[3],
+            "card_bg": colors[4],
+        }
+        self._save_custom_presets_to_disk()
+
+        all_keys = list(self._get_all_hud_presets().keys())
+        self.hud_preset_cb["values"] = all_keys
+        self.hud_preset_var.set(f"[自訂] {clean_name}")
+        self.set_log(f"成功：已新增自訂看板風格「{clean_name}」")
+
+    def delete_custom_hud_preset(self):
+        sel = self.hud_preset_var.get()
+        if not sel.startswith("[自訂] "):
+            messagebox.showinfo("提示", "內建預設無法刪除，請先選擇一個帶有 [自訂] 標記的項目。")
+            return
+        clean_name = sel[len("[自訂] "):]
+        if clean_name in self.custom_hud_presets:
+            del self.custom_hud_presets[clean_name]
+            self._save_custom_presets_to_disk()
+            all_keys = list(self._get_all_hud_presets().keys())
+            self.hud_preset_cb["values"] = all_keys
+            self.hud_preset_var.set(all_keys[0])
+            self._on_hud_preset_selected()
+            self.set_log(f"已刪除自訂看板風格「{clean_name}」")
+
     def save_custom_theme_preset(self):
         bg_val = self.bg_color_var.get().strip().upper()
         accent_val = self.accent_color_var.get().strip().upper()
@@ -1078,7 +1261,7 @@ class SSPControllerApp:
 
     def _pick_color(self, target_var: tk.StringVar):
         initial = target_var.get().strip() or "#000000"
-        chosen = colorchooser.askcolor(color=initial, title="選擇主題顏色")
+        chosen = colorchooser.askcolor(color=initial, title="選擇顏色")
         if chosen and chosen[1]:
             target_var.set(chosen[1].upper())
 
@@ -1109,7 +1292,13 @@ class SSPControllerApp:
 
         dim_val = round(int(self.web_dim_var.get()) / 100.0, 2)
         align_val = self.web_align_var.get()
+        font_code = CLOCK_FONT_OPTIONS.get(self.web_font_var.get(), "sf")
+        clock_c = self.web_clock_color_var.get().strip() or "#FFFFFF"
+        sec_c = self.web_sec_color_var.get().strip() or "#38BDF8"
         accent_val = self.web_accent_var.get().strip() or "#38BDF8"
+        gpu_c = self.web_gpu_color_var.get().strip() or "#E879F9"
+        card_bg = self.web_card_bg_var.get().strip() or "#0A0E16"
+
         posx_val = int(self.web_posx_var.get())
         posy_val = int(self.web_posy_var.get())
         zoom_val = int(self.web_zoom_var.get())
@@ -1122,7 +1311,12 @@ class SSPControllerApp:
             "bg": bg_path,
             "dim": dim_val,
             "align": align_val,
+            "font": font_code,
+            "clock_color": clock_c,
+            "sec_color": sec_c,
             "accent": accent_val,
+            "gpu_color": gpu_c,
+            "card_bg": card_bg,
             "posx": posx_val,
             "posy": posy_val,
             "zoom": zoom_val,
@@ -1133,7 +1327,7 @@ class SSPControllerApp:
         })
         full_url = f"file://{CLOCK_HTML_PATH}?{query}"
 
-        self.set_log("執行中：啟動動態背景時鐘與色溫校準網頁...")
+        self.set_log("執行中：啟動動態背景時鐘與獨立配色網頁...")
 
         def worker():
             try:
@@ -1151,7 +1345,7 @@ class SSPControllerApp:
 
                 ok, out = run_ssp_cmd(["web", full_url], timeout=15)
                 if ok:
-                    self.set_log(f"成功：已套用動態背景與色溫校準 (色溫:{temp_val:+d} 色調:{tint_val:+d})")
+                    self.set_log(f"成功：已套用動態背景 (字形:{self.web_font_var.get()} 主時鐘:{clock_c})")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
@@ -1437,8 +1631,18 @@ class SSPControllerApp:
                     self.web_bg_var.set(qs["bg"][0])
                 if "align" in qs:
                     self.web_align_var.set(qs["align"][0])
+                if "font" in qs and qs["font"][0] in CLOCK_FONT_REV:
+                    self.web_font_var.set(CLOCK_FONT_REV[qs["font"][0]])
+                if "clock_color" in qs:
+                    self.web_clock_color_var.set(qs["clock_color"][0].upper())
+                if "sec_color" in qs:
+                    self.web_sec_color_var.set(qs["sec_color"][0].upper())
                 if "accent" in qs:
-                    self.web_accent_var.set(qs["accent"][0])
+                    self.web_accent_var.set(qs["accent"][0].upper())
+                if "gpu_color" in qs:
+                    self.web_gpu_color_var.set(qs["gpu_color"][0].upper())
+                if "card_bg" in qs:
+                    self.web_card_bg_var.set(qs["card_bg"][0].upper())
                 if "posx" in qs:
                     self.web_posx_var.set(int(float(qs["posx"][0])))
                 if "posy" in qs:
@@ -1455,6 +1659,7 @@ class SSPControllerApp:
                     self.wb_con_var.set(int(float(qs["con"][0])))
                 self._update_crop_labels()
                 self._update_wb_labels()
+
                 for k, v in self._get_all_wb_presets().items():
                     if (
                         v["temp"] == self.wb_temp_var.get()
