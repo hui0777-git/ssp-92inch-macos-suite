@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=1920, height=462, initial-scale=1.0" />
-  <title>9.2" Dynamic Background Clock & Monitor</title>
+  <title>9.2" Dynamic Background Clock, Weather & Telemetry</title>
   <style>
     * {
       box-sizing: border-box;
@@ -25,6 +25,7 @@
       position: fixed;
       inset: 0;
       z-index: 1;
+      overflow: hidden;
       background: radial-gradient(circle at 30% 50%, #162238 0%, #05070a 100%);
     }
 
@@ -33,6 +34,9 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
+      object-position: var(--pos-x, 50%) var(--pos-y, 50%);
+      transform-origin: var(--pos-x, 50%) var(--pos-y, 50%);
+      transform: scale(var(--zoom, 1));
       display: block;
     }
 
@@ -51,8 +55,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 56px;
-      gap: 40px;
+      padding: 0 52px;
+      gap: 36px;
     }
 
     #hud-wrapper.align-left {
@@ -68,27 +72,26 @@
     }
 
     .glass-card {
-      padding: 22px 38px;
+      padding: 16px 32px;
       border-radius: 24px;
-      background: rgba(10, 14, 22, 0.42);
+      background: rgba(10, 14, 22, 0.44);
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
       border: 1px solid rgba(255, 255, 255, 0.14);
       box-shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
     }
 
-    /* 系統監控卡片 */
     .stats-card {
-      width: 560px;
+      width: 610px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 10px;
     }
 
     .stat-block {
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 4px;
     }
 
     .stat-header {
@@ -99,21 +102,21 @@
     }
 
     .stat-title {
-      font-size: 20px;
+      font-size: 18px;
       font-weight: 700;
-      letter-spacing: 1px;
-      color: rgba(255, 255, 255, 0.88);
+      letter-spacing: 0.8px;
+      color: rgba(255, 255, 255, 0.92);
     }
 
     .stat-sub {
-      font-size: 16px;
+      font-size: 14px;
       font-weight: 500;
       color: rgba(255, 255, 255, 0.65);
-      margin-left: 10px;
+      margin-left: 8px;
     }
 
     .stat-value {
-      font-size: 32px;
+      font-size: 26px;
       font-weight: 700;
       color: var(--accent, #38bdf8);
       text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
@@ -121,7 +124,7 @@
 
     .progress-track {
       width: 100%;
-      height: 10px;
+      height: 8px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.14);
       overflow: hidden;
@@ -135,6 +138,10 @@
       transition: width 0.5s ease, background 0.4s ease;
     }
 
+    .progress-fill.gpu {
+      background: linear-gradient(90deg, #a855f7, #ec4899);
+    }
+
     .progress-fill.warn {
       background: linear-gradient(90deg, #f59e0b, #fbbf24);
     }
@@ -143,53 +150,47 @@
       background: linear-gradient(90deg, #ef4444, #f87171);
     }
 
-    /* 網路速度雙欄列 */
-    .net-grid {
+    .metrics-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 16px;
-      padding-top: 12px;
+      gap: 8px 12px;
+      padding-top: 8px;
+      margin-top: 2px;
       border-top: 1px solid rgba(255, 255, 255, 0.12);
       font-variant-numeric: tabular-nums;
     }
 
-    .net-item {
+    .metric-pill {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
       background: rgba(255, 255, 255, 0.06);
-      padding: 10px 16px;
-      border-radius: 14px;
+      padding: 6px 14px;
+      border-radius: 12px;
     }
 
-    .net-label {
-      font-size: 18px;
+    .metric-label {
+      font-size: 15px;
       font-weight: 600;
-      color: rgba(255, 255, 255, 0.8);
+      color: rgba(255, 255, 255, 0.78);
     }
 
-    .net-arrow-down {
-      color: #34d399;
-      margin-right: 4px;
-    }
-
-    .net-arrow-up {
-      color: #f472b6;
-      margin-right: 4px;
-    }
-
-    .net-speed {
-      font-size: 24px;
+    .metric-val {
+      font-size: 19px;
       font-weight: 700;
       color: #ffffff;
     }
 
-    /* 時鐘卡片 */
+    .net-arrow-down { color: #34d399; margin-right: 4px; }
+    .net-arrow-up { color: #f472b6; margin-right: 4px; }
+    .temp-icon { color: #fb923c; margin-right: 4px; }
+    .power-icon { color: #facc15; margin-right: 4px; }
+
     .clock-card {
       display: flex;
       flex-direction: column;
       gap: 10px;
-      padding: 26px 42px;
+      padding: 22px 38px;
     }
 
     .time-row {
@@ -200,16 +201,16 @@
     }
 
     #time-main {
-      font-size: 134px;
+      font-size: 124px;
       font-weight: 700;
       letter-spacing: -2px;
       text-shadow: 0 4px 24px rgba(0, 0, 0, 0.55);
     }
 
     #time-sec {
-      font-size: 52px;
+      font-size: 48px;
       font-weight: 500;
-      margin-left: 14px;
+      margin-left: 12px;
       opacity: 0.88;
       color: var(--accent, #38bdf8);
       text-shadow: 0 2px 14px rgba(0, 0, 0, 0.5);
@@ -218,21 +219,51 @@
     .date-row {
       display: flex;
       align-items: center;
-      gap: 16px;
-      font-size: 28px;
+      gap: 14px;
+      font-size: 25px;
       font-weight: 500;
-      letter-spacing: 1.5px;
+      letter-spacing: 1px;
       opacity: 0.92;
-      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
     }
 
     .weekday-badge {
-      padding: 4px 14px;
+      padding: 3px 12px;
       border-radius: 10px;
-      font-size: 22px;
+      font-size: 20px;
       font-weight: 600;
       background: rgba(255, 255, 255, 0.14);
       color: var(--accent, #38bdf8);
+    }
+
+    .weather-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-top: 4px;
+      padding: 10px 16px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.08);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .weather-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 24px;
+      font-weight: 700;
+    }
+
+    .weather-temp {
+      color: var(--accent, #38bdf8);
+      font-size: 26px;
+    }
+
+    .weather-meta {
+      font-size: 17px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.78);
     }
   </style>
 </head>
@@ -241,7 +272,6 @@
   <div id="dim-overlay"></div>
 
   <div id="hud-wrapper" class="align-right">
-    <!-- 系統監控卡片 -->
     <div class="glass-card stats-card">
       <div class="stat-block">
         <div class="stat-header">
@@ -259,6 +289,19 @@
       <div class="stat-block">
         <div class="stat-header">
           <div>
+            <span class="stat-title">GPU 負載</span>
+            <span class="stat-sub">Apple Silicon GPU</span>
+          </div>
+          <span class="stat-value" id="gpu-val" style="color: #e879f9;">--%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill gpu" id="gpu-bar"></div>
+        </div>
+      </div>
+
+      <div class="stat-block">
+        <div class="stat-header">
+          <div>
             <span class="stat-title">記憶體 RAM</span>
             <span class="stat-sub" id="mem-detail">-- / -- GB</span>
           </div>
@@ -269,19 +312,26 @@
         </div>
       </div>
 
-      <div class="net-grid">
-        <div class="net-item">
-          <span class="net-label"><span class="net-arrow-down">↓</span>下載</span>
-          <span class="net-speed" id="net-down">0 KB/s</span>
+      <div class="metrics-grid">
+        <div class="metric-pill">
+          <span class="metric-label"><span class="temp-icon">🌡️</span>晶片溫度</span>
+          <span class="metric-val" id="soc-temp">-- °C</span>
         </div>
-        <div class="net-item">
-          <span class="net-label"><span class="net-arrow-up">↑</span>上傳</span>
-          <span class="net-speed" id="net-up">0 KB/s</span>
+        <div class="metric-pill">
+          <span class="metric-label"><span class="power-icon">⚡</span>整機功耗</span>
+          <span class="metric-val" id="soc-power">-- W</span>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label"><span class="net-arrow-down">↓</span>下載</span>
+          <span class="metric-val" id="net-down">0 KB/s</span>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label"><span class="net-arrow-up">↑</span>上傳</span>
+          <span class="metric-val" id="net-up">0 KB/s</span>
         </div>
       </div>
     </div>
 
-    <!-- 時鐘卡片 -->
     <div class="glass-card clock-card">
       <div class="time-row">
         <span id="time-main">00:00</span>
@@ -290,6 +340,15 @@
       <div class="date-row">
         <span id="date-text">2026年11月28日</span>
         <span id="weekday-text" class="weekday-badge">星期六</span>
+      </div>
+      <div class="weather-bar">
+        <div class="weather-main">
+          <span id="w-icon">⛅</span>
+          <span id="w-city">澳門</span>
+          <span class="weather-temp" id="w-temp">--°C</span>
+          <span id="w-desc" style="font-size: 20px; font-weight: 600;">載入中</span>
+        </div>
+        <div class="weather-meta" id="w-meta">體感 --°C · 濕度 --%</div>
       </div>
     </div>
   </div>
@@ -305,8 +364,16 @@
     const dim = parseFloat(params.get("dim") ?? DEFAULT_DIM);
     const align = params.get("align") || DEFAULT_ALIGN;
     const accent = params.get("accent") || DEFAULT_ACCENT;
+    const posX = Math.min(100, Math.max(0, parseFloat(params.get("posx") ?? "50")));
+    const posY = Math.min(100, Math.max(0, parseFloat(params.get("posy") ?? "50")));
+    const zoomPct = Math.min(250, Math.max(100, parseFloat(params.get("zoom") ?? "100")));
 
-    document.documentElement.style.setProperty("--accent", accent);
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--accent", accent);
+    rootStyle.setProperty("--pos-x", `${isNaN(posX) ? 50 : posX}%`);
+    rootStyle.setProperty("--pos-y", `${isNaN(posY) ? 50 : posY}%`);
+    rootStyle.setProperty("--zoom", `${isNaN(zoomPct) ? 1 : zoomPct / 100}`);
+
     document.getElementById("dim-overlay").style.background = `rgba(0, 0, 0, ${isNaN(dim) ? 0.35 : dim})`;
 
     const wrapper = document.getElementById("hud-wrapper");
@@ -389,16 +456,33 @@
           `User ${data.cpu_user}% · Sys ${data.cpu_sys}% · Load ${data.load_1m}`;
         applyBarStyle(document.getElementById("cpu-bar"), Number(cpu));
 
+        const gpu = Number(data.gpu_percent || 0).toFixed(1);
+        document.getElementById("gpu-val").textContent = `${gpu}%`;
+        applyBarStyle(document.getElementById("gpu-bar"), Number(gpu));
+
         const memPct = Number(data.mem_percent || 0).toFixed(1);
         document.getElementById("mem-val").textContent = `${memPct}%`;
         document.getElementById("mem-detail").textContent =
           `${data.mem_used_gb} / ${data.mem_total_gb} GB`;
         applyBarStyle(document.getElementById("mem-bar"), Number(memPct));
 
+        document.getElementById("soc-temp").textContent =
+          data.soc_temp_c !== null ? `${data.soc_temp_c}°C` : "N/A";
+        document.getElementById("soc-power").textContent =
+          data.soc_power_w !== null ? `${data.soc_power_w} W` : "N/A";
+
         document.getElementById("net-down").textContent = formatSpeed(data.net_down_bps);
         document.getElementById("net-up").textContent = formatSpeed(data.net_up_bps);
+
+        if (data.weather && data.weather.temp_c !== null) {
+          document.getElementById("w-icon").textContent = data.weather.icon;
+          document.getElementById("w-city").textContent = data.weather.city;
+          document.getElementById("w-temp").textContent = `${data.weather.temp_c}°C`;
+          document.getElementById("w-desc").textContent = data.weather.desc;
+          document.getElementById("w-meta").textContent =
+            `體感 ${data.weather.apparent_c}°C · 濕度 ${data.weather.humidity}%`;
+        }
       } catch (e) {
-        // 等待本機數據服務啟動
       }
     }
 

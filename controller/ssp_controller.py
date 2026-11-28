@@ -21,6 +21,7 @@ ENV["PATH"] = ":".join(EXTRA_PATHS) + ":" + ENV.get("PATH", "")
 CONFIG_PATH = Path.home() / "Library/Application Support/sub-screen-player/config.toml"
 BACKUP_PATH = CONFIG_PATH.with_suffix(".toml.bak")
 CLOCK_HTML_PATH = Path.home() / "Pictures/clock_bg.html"
+CROP_PREVIEW_PNG = Path("/tmp/ssp_crop_preview.png")
 SLEEP_SCRIPT = Path.home() / ".sleep"
 WAKEUP_SCRIPT = Path.home() / ".wakeup"
 SLEEP_LOG = Path("/tmp/ssp_sleep.log")
@@ -179,12 +180,193 @@ def update_display_section(text: str, brightness: int, rotate: int) -> str:
     return output
 
 
+class VisualCropDialog(tk.Toplevel):
+    """1920x462 比例可視化取景裁切視窗（拖曳紅框調整焦點與縮放）"""
+
+    TARGET_RATIO = 1920.0 / 462.0
+
+    def __init__(self, parent_app: "SSPControllerApp", media_path: str):
+        super().__init__(parent_app.root)
+        self.app = parent_app
+        self.media_path = media_path
+        self.title("視覺化背景裁切預覽 (1920×462 比例)")
+        self.resizable(False, False)
+
+        self.posx_var = tk.DoubleVar(value=float(self.app.web_posx_var.get()))
+        self.posy_var = tk.DoubleVar(value=float(self.app.web_posy_var.get()))
+        self.zoom_var = tk.DoubleVar(value=float(self.app.web_zoom_var.get()))
+
+        self.drag_start_x = 0
+        self.drag_start_y = 0
+        self.drag_orig_px = 50.0
+        self.drag_orig_py = 50.0
+
+        if not self._prepare_preview_image():
+            messagebox.showerror("錯誤", "無法產生預覽縮圖，請確認檔案格式正確。")
+            self.destroy()
+            return
+
+        self.photo = tk.PhotoImage(file=str(CROP_PREVIEW_PNG))
+        self.img_w = self.photo.width()
+        self.img_h = self.photo.height()
+
+        self._build_dialog()
+        self._redraw_crop_box()
+        self.transient(parent_app.root)
+        self.grab_set()
+
+    def _prepare_preview_image(self) -> bool:
+        if CROP_PREVIEW_PNG.exists():
+            CROP_PREVIEW_PNG.unlink()
+        is_video = bool(re.search(r"\.(mp4|mov|mkv|webm|m4v)$", self.media_path, re.I))
+        if is_video:
+            ok, _ = run_cmd(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    self.media_path,
+                    "-vframes",
+                    "1",
+                    "-vf",
+                    "scale='min(740,iw)':-1",
+                    str(CROP_PREVIEW_PNG),
+                ],
+                timeout=15,
+            )
+            return ok and CROP_PREVIEW_PNG.exists()
+        ok, _ = run_cmd(
+            ["/usr/bin/sips", "-s", "format", "png", "-Z", "740", self.media_path, "--out", str(CROP_PREVIEW_PNG)],
+            timeout=10,
+        )
+        return ok and CROP_PREVIEW_PNG.exists()
+
+    def _build_dialog(self):
+        wrap = ttk.Frame(self, padding=12)
+        wrap.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            wrap,
+            text="提示：直接在圖片上拖曳紅色取景框（1920×462 比例），或調整下方縮放滑桿：",
+            font=("Helvetica", 12, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        self.canvas = tk.Canvas(wrap, width=self.img_w, height=self.img_h, highlightthickness=1, highlightbackground="#666666", cursor="fleur")
+        self.canvas.pack()
+        self.canvas.create_image(0, 0, anchor=tk.NW, image=self.photo)
+
+        self.canvas.bind("<ButtonPress-1>", self._on_mouse_down)
+        self.canvas.bind("<B1-Motion>", self._on_mouse_drag)
+
+        ctrl = ttk.Frame(wrap)
+        ctrl.pack(fill=tk.X, pady=(10, 6))
+
+        ttk.Label(ctrl, text="縮放倍率：").pack(side=tk.LEFT)
+        self.zoom_lbl = ttk.Label(ctrl, text=f"{int(self.zoom_var.get())}%", width=5)
+        z_scale = ttk.Scale(
+            ctrl,
+            from_=100,
+            to=250,
+            orient=tk.HORIZONTAL,
+            variable=self.zoom_var,
+            length=200,
+            command=self._on_slider_change,
+        )
+        z_scale.pack(side=tk.LEFT, padx=4)
+        self.zoom_lbl.pack(side=tk.LEFT, padx=(0, 15))
+
+        self.coord_lbl = ttk.Label(ctrl, text="X: 50%  Y: 50%")
+        self.coord_lbl.pack(side=tk.LEFT)
+
+        btns = ttk.Frame(wrap)
+        btns.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(btns, text="重設置中 (50% / 50%)", command=self._reset_center).pack(side=tk.LEFT)
+        ttk.Button(btns, text="取消", command=self.destroy).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btns, text="✅ 確認並立即套用到副螢幕", command=self._confirm_and_apply).pack(side=tk.RIGHT)
+
+    def _calc_box_size(self) -> tuple[float, float]:
+        z = max(1.0, self.zoom_var.get() / 100.0)
+        s0 = max(1920.0 / self.img_w, 462.0 / self.img_h)
+        s = s0 * z
+        box_w = min(float(self.img_w), 1920.0 / s)
+        box_h = min(float(self.img_h), 462.0 / s)
+        return box_w, box_h
+
+    def _redraw_crop_box(self):
+        self.canvas.delete("crop_overlay")
+        box_w, box_h = self._calc_box_size()
+        px = self.posx_var.get() / 100.0
+        py = self.posy_var.get() / 100.0
+
+        x0 = (self.img_w - box_w) * px
+        y0 = (self.img_h - box_h) * py
+        x1 = x0 + box_w
+        y1 = y0 + box_h
+
+        # 半透明遮罩四邊
+        stipple = "gray50"
+        self.canvas.create_rectangle(0, 0, self.img_w, y0, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
+        self.canvas.create_rectangle(0, y1, self.img_w, self.img_h, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
+        self.canvas.create_rectangle(0, y0, x0, y1, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
+        self.canvas.create_rectangle(x1, y0, self.img_w, y1, fill="#000000", stipple=stipple, width=0, tags="crop_overlay")
+
+        # 紅色 1920x462 取景外框與三分線
+        self.canvas.create_rectangle(x0, y0, x1, y1, outline="#FF3B30", width=2, tags="crop_overlay")
+        third_x1 = x0 + box_w / 3.0
+        third_x2 = x0 + 2.0 * box_w / 3.0
+        self.canvas.create_line(third_x1, y0, third_x1, y1, fill="#FF3B30", dash=(4, 4), tags="crop_overlay")
+        self.canvas.create_line(third_x2, y0, third_x2, y1, fill="#FF3B30", dash=(4, 4), tags="crop_overlay")
+
+        self.zoom_lbl.config(text=f"{int(self.zoom_var.get())}%")
+        self.coord_lbl.config(text=f"X: {int(self.posx_var.get())}%  Y: {int(self.posy_var.get())}%")
+
+    def _on_slider_change(self, _val=None):
+        self._redraw_crop_box()
+
+    def _on_mouse_down(self, event):
+        self.drag_start_x = event.x
+        self.drag_start_y = event.y
+        self.drag_orig_px = self.posx_var.get()
+        self.drag_orig_py = self.posy_var.get()
+
+    def _on_mouse_drag(self, event):
+        box_w, box_h = self._calc_box_size()
+        avail_x = self.img_w - box_w
+        avail_y = self.img_h - box_h
+
+        if avail_x > 1.0:
+            dx = event.x - self.drag_start_x
+            new_px = self.drag_orig_px + (dx / avail_x) * 100.0
+            self.posx_var.set(min(100.0, max(0.0, new_px)))
+
+        if avail_y > 1.0:
+            dy = event.y - self.drag_start_y
+            new_py = self.drag_orig_py + (dy / avail_y) * 100.0
+            self.posy_var.set(min(100.0, max(0.0, new_py)))
+
+        self._redraw_crop_box()
+
+    def _reset_center(self):
+        self.posx_var.set(50.0)
+        self.posy_var.set(50.0)
+        self.zoom_var.set(100.0)
+        self._redraw_crop_box()
+
+    def _confirm_and_apply(self):
+        self.app.web_posx_var.set(int(round(self.posx_var.get())))
+        self.app.web_posy_var.set(int(round(self.posy_var.get())))
+        self.app.web_zoom_var.set(int(round(self.zoom_var.get())))
+        self.app._update_crop_labels()
+        self.destroy()
+        self.app.launch_bg_clock_web()
+
+
 class SSPControllerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("9.2 吋副螢幕控制中心 (sub-screen-player)")
-        self.root.geometry("820x690")
-        self.root.minsize(780, 650)
+        self.root.geometry("840x710")
+        self.root.minsize(800, 670)
 
         self.playlist: list[dict] = []
         self._build_ui()
@@ -226,7 +408,7 @@ class SSPControllerApp:
         tab_power = ttk.Frame(notebook, padding=10)
 
         notebook.add(tab_live, text="  即時控制與媒體  ")
-        notebook.add(tab_theme, text="  動態背景時鐘與配色  ")
+        notebook.add(tab_theme, text="  動態背景時鐘與裁切  ")
         notebook.add(tab_rot, text="  自動輪播清單  ")
         notebook.add(tab_power, text="  排程與睡眠同步  ")
 
@@ -299,8 +481,7 @@ class SSPControllerApp:
         ttk.Button(disp_frame, text="套用硬體設定", command=self.save_display_settings).pack(side=tk.RIGHT)
 
     def _build_theme_tab(self, parent: ttk.Frame):
-        # 區塊 1：滿版圖片 / GIF / MP4 動態背景＋懸浮時鐘網頁
-        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 自訂圖片 / GIF / MP4 滿版動態背景＋懸浮時鐘 (HTML 網頁模式) ", padding=10)
+        web_clock_frame = ttk.LabelFrame(parent, text=" 1. 滿版圖片 / GIF / MP4 動態背景＋時鐘與系統監控 (支援 1920×462 裁切取景) ", padding=10)
         web_clock_frame.pack(fill=tk.X, pady=(0, 10))
 
         img_row = ttk.Frame(web_clock_frame)
@@ -308,7 +489,54 @@ class SSPControllerApp:
         ttk.Label(img_row, text="背景圖片/影片：").pack(side=tk.LEFT)
         self.web_bg_var = tk.StringVar(value=str(Path.home() / "Pictures/bg_test.jpg"))
         ttk.Entry(img_row, textvariable=self.web_bg_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
-        ttk.Button(img_row, text="選擇底圖/MP4...", command=self._browse_web_bg).pack(side=tk.LEFT)
+        ttk.Button(img_row, text="選擇檔案...", command=self._browse_web_bg).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(img_row, text="✂️ 視覺化框選裁切", command=self.open_visual_cropper).pack(side=tk.LEFT)
+
+        # 裁切位置與縮放控制列
+        crop_row = ttk.Frame(web_clock_frame)
+        crop_row.pack(fill=tk.X, pady=(0, 8))
+
+        ttk.Label(crop_row, text="水平位置(X)：").pack(side=tk.LEFT)
+        self.web_posx_var = tk.IntVar(value=50)
+        self.web_posx_lbl = ttk.Label(crop_row, text="50%", width=4)
+        ttk.Scale(
+            crop_row,
+            from_=0,
+            to=100,
+            orient=tk.HORIZONTAL,
+            variable=self.web_posx_var,
+            length=110,
+            command=lambda v: self.web_posx_lbl.config(text=f"{int(float(v))}%"),
+        ).pack(side=tk.LEFT, padx=3)
+        self.web_posx_lbl.pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(crop_row, text="垂直裁切(Y)：").pack(side=tk.LEFT)
+        self.web_posy_var = tk.IntVar(value=50)
+        self.web_posy_lbl = ttk.Label(crop_row, text="50%", width=4)
+        ttk.Scale(
+            crop_row,
+            from_=0,
+            to=100,
+            orient=tk.HORIZONTAL,
+            variable=self.web_posy_var,
+            length=110,
+            command=lambda v: self.web_posy_lbl.config(text=f"{int(float(v))}%"),
+        ).pack(side=tk.LEFT, padx=3)
+        self.web_posy_lbl.pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(crop_row, text="畫面縮放：").pack(side=tk.LEFT)
+        self.web_zoom_var = tk.IntVar(value=100)
+        self.web_zoom_lbl = ttk.Label(crop_row, text="100%", width=5)
+        ttk.Scale(
+            crop_row,
+            from_=100,
+            to=250,
+            orient=tk.HORIZONTAL,
+            variable=self.web_zoom_var,
+            length=110,
+            command=lambda v: self.web_zoom_lbl.config(text=f"{int(float(v))}%"),
+        ).pack(side=tk.LEFT, padx=3)
+        self.web_zoom_lbl.pack(side=tk.LEFT)
 
         opt_row = ttk.Frame(web_clock_frame)
         opt_row.pack(fill=tk.X, pady=(0, 8))
@@ -321,7 +549,7 @@ class SSPControllerApp:
             to=85,
             orient=tk.HORIZONTAL,
             variable=self.web_dim_var,
-            length=140,
+            length=130,
             command=lambda v: self.web_dim_label.config(text=f"{int(float(v))}%"),
         )
         dim_scale.pack(side=tk.LEFT, padx=4)
@@ -340,7 +568,7 @@ class SSPControllerApp:
         btn_row.pack(fill=tk.X)
         self.web_startup_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(btn_row, text="設為開機預設顯示畫面", variable=self.web_startup_var).pack(side=tk.LEFT)
-        ttk.Button(btn_row, text="🖼️ 立即套用動態背景時鐘", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
+        ttk.Button(btn_row, text="🖼️ 立即套用動態背景與裁切", command=self.launch_bg_clock_web).pack(side=tk.RIGHT)
 
         # 區塊 2：內建儀表板與時鐘純色主題
         color_frame = ttk.LabelFrame(parent, text=" 2. 內建儀表板與時鐘純色主題 (僅支援 #RRGGBB 色碼) ", padding=10)
@@ -479,6 +707,18 @@ class SSPControllerApp:
         ttk.Button(sleep_btns, text="⏹ 停用睡眠同步", command=self.disable_sleep_sync).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(sleep_btns, text="📄 查看睡眠日誌", command=self.view_sleep_log).pack(side=tk.RIGHT)
 
+    def _update_crop_labels(self):
+        self.web_posx_lbl.config(text=f"{int(self.web_posx_var.get())}%")
+        self.web_posy_lbl.config(text=f"{int(self.web_posy_var.get())}%")
+        self.web_zoom_lbl.config(text=f"{int(self.web_zoom_var.get())}%")
+
+    def open_visual_cropper(self):
+        bg_path = self.web_bg_var.get().strip()
+        if not bg_path or not os.path.exists(bg_path):
+            messagebox.showwarning("提示", "請先選擇有效的圖片或 MP4 影片檔案。")
+            return
+        VisualCropDialog(self, bg_path)
+
     def _on_preset_selected(self, _event=None):
         preset = THEME_PRESETS.get(self.preset_var.get())
         if preset:
@@ -501,6 +741,10 @@ class SSPControllerApp:
         )
         if path:
             self.web_bg_var.set(path)
+            self.web_posx_var.set(50)
+            self.web_posy_var.set(50)
+            self.web_zoom_var.set(100)
+            self._update_crop_labels()
 
     def launch_bg_clock_web(self):
         if not CLOCK_HTML_PATH.exists():
@@ -515,12 +759,18 @@ class SSPControllerApp:
         dim_val = round(int(self.web_dim_var.get()) / 100.0, 2)
         align_val = self.web_align_var.get()
         accent_val = self.web_accent_var.get().strip() or "#38BDF8"
+        posx_val = int(self.web_posx_var.get())
+        posy_val = int(self.web_posy_var.get())
+        zoom_val = int(self.web_zoom_var.get())
 
         query = urllib.parse.urlencode({
             "bg": bg_path,
             "dim": dim_val,
             "align": align_val,
             "accent": accent_val,
+            "posx": posx_val,
+            "posy": posy_val,
+            "zoom": zoom_val,
         })
         full_url = f"file://{CLOCK_HTML_PATH}?{query}"
 
@@ -542,7 +792,7 @@ class SSPControllerApp:
 
                 ok, out = run_ssp_cmd(["web", full_url], timeout=15)
                 if ok:
-                    self.set_log("成功：已顯示滿版動態背景時鐘")
+                    self.set_log(f"成功：已套用動態背景與裁切 (X:{posx_val}% Y:{posy_val}% 縮放:{zoom_val}%)")
                 else:
                     self.set_log(f"失敗：{out}")
             except Exception as e:
@@ -784,6 +1034,13 @@ class SSPControllerApp:
                     self.web_align_var.set(qs["align"][0])
                 if "accent" in qs:
                     self.web_accent_var.set(qs["accent"][0])
+                if "posx" in qs:
+                    self.web_posx_var.set(int(float(qs["posx"][0])))
+                if "posy" in qs:
+                    self.web_posy_var.set(int(float(qs["posy"][0])))
+                if "zoom" in qs:
+                    self.web_zoom_var.set(int(float(qs["zoom"][0])))
+                self._update_crop_labels()
 
             sched_blocks = re.findall(r"\[\[schedule\]\](.*?)(?=\n\[|\Z)", text, re.S)
             if sched_blocks:
